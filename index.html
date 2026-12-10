@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PLAY GMMTV MASCOTS</title>
+  <meta name="description" content="An unofficial pixel-art fan playground with the GMMTV mascots Muvmuv, Lunar, Any and Jewel: hang out in Bangkok, on a concert stage, at a Thai beach and in a cozy café." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css?v=1" />
+</head>
+<body data-tod="day">
+  <canvas id="world"></canvas>
+  <div id="flash"></div>
+
+  <!-- top-left: time of day + local clock + scene -->
+  <div class="hud tl">
+    <div class="seg">
+      <button data-tod="auto">AUTO</button><button data-tod="dawn">DAWN</button><button data-tod="day">DAY</button><button data-tod="dusk">DUSK</button><button data-tod="night">NIGHT</button>
+    </div>
+    <div class="clock"><span id="clock">00:00:00</span> · <span id="city">Bangkok</span></div>
+    <div class="seg scenes">
+      <button data-scene="city">BANGKOK</button><button data-scene="stage">STAGE</button><button data-scene="beach">BEACH</button><button data-scene="cafe">CAFÉ</button>
+    </div>
+  </div>
+
+  <!-- top-right column: study timer + selected mascot -->
+  <div class="hud tr">
+  <div class="study" id="study">
+    <div class="study-head">
+      <span>STUDY</span>
+      <span class="study-icons">
+        <button id="stGear" title="Timer settings" aria-label="Timer settings">⚙</button>
+        <button id="stSound" title="Chime on/off" aria-label="Chime on/off">♪</button>
+        <button id="stToggle" title="Minimize" aria-label="Minimize">▾</button>
+      </span>
+    </div>
+    <div class="st-settings" id="stSettings" hidden>
+      <div class="st-presets">
+        <button data-preset="25,5,15">25 / 5</button>
+        <button data-preset="50,10,20">50 / 10</button>
+        <button data-preset="90,15,30">90 / 15</button>
+      </div>
+      <label>FOCUS <span><button data-step="focus,-5">−</button><input id="stInFocus" type="number" min="1" max="180" /><button data-step="focus,5">+</button></span> min</label>
+      <label>BREAK <span><button data-step="short,-1">−</button><input id="stInShort" type="number" min="1" max="60" /><button data-step="short,1">+</button></span> min</label>
+      <label>LONG BREAK <span><button data-step="long,-5">−</button><input id="stInLong" type="number" min="1" max="90" /><button data-step="long,5">+</button></span> min</label>
+      <button class="st-done" id="stSave">DONE</button>
+    </div>
+    <div class="study-body">
+      <div class="st-mode" id="stMode">FOCUS</div>
+      <div class="st-time" id="stTime">25:00</div>
+      <div class="st-dots" id="stDots"><i></i><i></i><i></i><i></i></div>
+      <div class="st-btns">
+        <button id="stStart" class="primary">START</button>
+        <button id="stReset">RESET</button>
+        <button id="stSkip">SKIP</button>
+      </div>
+      <div class="st-stats" id="stStats">TODAY 0m · 🔥 0</div>
+    </div>
+  </div>
+  <div class="card" id="charCard" hidden>
+    <div class="card-head"><span>MASCOT</span><button id="ccClose" aria-label="Close">✕</button></div>
+    <h2 id="ccName"></h2>
+    <p id="ccAbout"></p>
+    <div class="card-btns">
+      <button id="ccSpecial">SPECIAL ✦</button>
+      <button id="ccFly" hidden>FLY</button>
+    </div>
+  </div>
+  </div>
+
+  <!-- bottom: roster + hints -->
+  <div class="roster" id="roster"></div>
+  <div class="hint">
+    <b>click</b> a mascot to select · <b>arrow keys</b> to walk · <b>space</b> for a special move · <b>F</b> to fly (Any) · <b>click</b> anywhere to toss hearts
+  </div>
+
+  <!-- bottom-right: iPod -->
+  <div class="ipod" id="ipod">
+    <button class="np-bar" id="npToggle"><span>♪ NOW PLAYING</span><span class="chev">▾</span></button>
+    <div class="ipod-body">
+      <div class="screen">
+        <div class="screen-top"><span>▶</span><span id="npTitle">GMMTV</span><span class="bat"></span></div>
+        <div id="vidWrap" hidden><div id="ytPlayer"></div></div>
+        <ul id="songList"></ul>
+      </div>
+      <div class="wheel">
+        <button id="wMenu" class="w-menu">MENU</button>
+        <button id="wPrev" class="w-prev">⏮</button>
+        <button id="wNext" class="w-next">⏭</button>
+        <button id="wPlay" class="w-play"><span id="ppIcon">▶</span></button>
+        <button id="wCenter" class="w-center" aria-label="Play"></button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="credit">Unofficial fan project · GMMTV and its mascots belong to GMMTV · pixel art is original fan art</footer>
+
+  <script src="js/sprites.js?v=1"></script>
+  <script src="js/scenes.js?v=1"></script>
+  <script src="js/main.js?v=1"></script>
+  <script src="js/music.js?v=1"></script>
+  <script src="js/study.js?v=1"></script>
+</body>
+</html>
