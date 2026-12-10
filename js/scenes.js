@@ -5,6 +5,9 @@
 // dithered light from windows, lamps and signs. The sky is kept on its own
 // layer so clouds, birds and lanterns drift *behind* the scene, and the scene
 // itself is split into layers so trains, cars and boats can pass between them.
+// The raster is twice as fine as the world grid: classic calls still paint
+// whole world pixels, while shapes, foliage, light and small details are drawn
+// on the fine grid (the same density as the mascot sprites).
 
 const VW = 480, VH = 270;               // internal pixel resolution
 const GROUND_TOP = 212, GROUND_BOT = 262;
@@ -20,6 +23,8 @@ function hexc(c) { return "#" + c.map((v) => Math.max(0, Math.min(255, Math.roun
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
 const bay = (x, y) => BAYER[((y & 3) << 2) | (x & 3)];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lighten = (h, t) => hexc(mixc(rgb(h), [255, 255, 255], t));
+const darken = (h, t) => hexc(mixc(rgb(h), [0, 0, 0], t));
 
 // ---------- Time of day ----------
 const TIMES = {
@@ -43,85 +48,109 @@ function gradeHex(hex, g, z = 0) {
 }
 
 // ---------- raster ----------
+const K = 2;                            // fine pixels per world pixel
 let RB = null;
 function newRaster(w, h) { return { w, h, d: new Uint8ClampedArray(w * h * 4), z: new Float32Array(w * h), m: new Uint8Array(w * h), cz: 0, layer: 0 }; }
-function P(x, y, col) {
-  x = Math.floor(x); y = Math.floor(y);
-  if (x < 0 || y < 0 || x >= RB.w || y >= RB.h) return;
-  if (typeof col === "function") { col = col(x, y); if (!col) return; }
-  const c = typeof col === "string" ? rgb(col) : col, i = y * RB.w + x, k = i << 2, d = RB.d;
+// colour functions get (x, y, X, Y): the world pixel and the fine pixel
+function Q(X, Y, col) {
+  if (X < 0 || Y < 0 || X >= RB.w || Y >= RB.h) return;
+  if (typeof col === "function") { col = col(Math.floor(X / K), Math.floor(Y / K), X, Y); if (!col) return; }
+  const c = typeof col === "string" ? rgb(col) : col, i = Y * RB.w + X, k = i << 2, d = RB.d;
   d[k] = c[0]; d[k + 1] = c[1]; d[k + 2] = c[2]; d[k + 3] = 255; RB.z[i] = RB.cz; RB.m[i] = RB.layer;
 }
-function PA(x, y, col, a) {
-  x = Math.floor(x); y = Math.floor(y);
-  if (a <= 0.004 || x < 0 || y < 0 || x >= RB.w || y >= RB.h) return;
-  if (a >= 1) { P(x, y, col); return; }
-  const c = typeof col === "string" ? rgb(col) : col, i = y * RB.w + x, k = i << 2, d = RB.d;
+function QA(X, Y, col, a) {
+  if (a <= 0.004 || X < 0 || Y < 0 || X >= RB.w || Y >= RB.h) return;
+  if (a >= 1) { Q(X, Y, col); return; }
+  if (typeof col === "function") { col = col(Math.floor(X / K), Math.floor(Y / K), X, Y); if (!col) return; }
+  const c = typeof col === "string" ? rgb(col) : col, i = Y * RB.w + X, k = i << 2, d = RB.d;
   if (!d[k + 3]) { d[k] = c[0]; d[k + 1] = c[1]; d[k + 2] = c[2]; d[k + 3] = a * 255; RB.z[i] = RB.cz; RB.m[i] = RB.layer; return; }
   d[k] += (c[0] - d[k]) * a; d[k + 1] += (c[1] - d[k + 1]) * a; d[k + 2] += (c[2] - d[k + 2]) * a;
   if (a > 0.5) { RB.z[i] = RB.cz; RB.m[i] = RB.layer; }
 }
+// a whole world pixel
+function P(x, y, col) { const X = Math.floor(x) * K, Y = Math.floor(y) * K; for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) Q(X + i, Y + j, col); }
+function PA(x, y, col, a) { const X = Math.floor(x) * K, Y = Math.floor(y) * K; for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) QA(X + i, Y + j, col, a); }
+// one fine pixel at world coordinates (half-pixel precision)
+function F(x, y, col, a = 1) { const X = Math.floor(x * K), Y = Math.floor(y * K); if (a >= 1) Q(X, Y, col); else QA(X, Y, col, a); }
 function R(x, y, w, h, col) {
   x = Math.round(x); y = Math.round(y);
   const x1 = x + Math.round(w), y1 = y + Math.round(h);
-  for (let j = y; j < y1; j++) for (let i = x; i < x1; i++) P(i, j, col);
+  for (let Y = y * K; Y < y1 * K; Y++) for (let X = x * K; X < x1 * K; X++) Q(X, Y, col);
+}
+// rectangle on the fine grid
+function FR(x, y, w, h, col, a = 1) {
+  const X0 = Math.round(x * K), Y0 = Math.round(y * K), X1 = Math.round((x + w) * K), Y1 = Math.round((y + h) * K);
+  for (let Y = Y0; Y < Y1; Y++) for (let X = X0; X < X1; X++) if (a >= 1) Q(X, Y, col); else QA(X, Y, col, a);
 }
 function HL(x0, x1, y, col) { for (let x = Math.round(x0); x <= Math.round(x1); x++) P(x, y, col); }
 function VL(x, y0, y1, col) { for (let y = Math.round(y0); y <= Math.round(y1); y++) P(x, y, col); }
-function disc(cx, cy, r, col) {
-  for (let y = -r; y <= r; y++) { const w = Math.round(Math.sqrt(Math.max(0, r * r - y * y))); for (let x = -w; x <= w; x++) P(cx + x, cy + y, col); }
+// every fine pixel whose centre is inside
+function fill(x0, y0, x1, y1, inside, col) {
+  for (let Y = Math.floor(y0 * K); Y <= Math.ceil(y1 * K); Y++) for (let X = Math.floor(x0 * K); X <= Math.ceil(x1 * K); X++) if (inside((X + 0.5) / K, (Y + 0.5) / K)) Q(X, Y, col);
 }
-function ell(cx, cy, rx, ry, col) {
-  for (let y = -ry; y <= ry; y++) { const w = Math.round(rx * Math.sqrt(Math.max(0, 1 - (y * y) / (ry * ry)))); for (let x = -w; x <= w; x++) P(cx + x, cy + y, col); }
-}
+function disc(cx, cy, r, col) { const ox = cx + 0.5, oy = cy + 0.5, rr = (r + 0.5) ** 2; fill(cx - r - 1, cy - r - 1, cx + r + 2, cy + r + 2, (x, y) => (x - ox) ** 2 + (y - oy) ** 2 <= rr, col); }
+function ell(cx, cy, rx, ry, col) { const ox = cx + 0.5, oy = cy + 0.5, ax = rx + 0.5, ay = ry + 0.5; fill(cx - rx - 1, cy - ry - 1, cx + rx + 2, cy + ry + 2, (x, y) => ((x - ox) / ax) ** 2 + ((y - oy) / ay) ** 2 <= 1, col); }
 function poly(pts, col) {
   let minY = Infinity, maxY = -Infinity;
   for (const p of pts) { minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
-  for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++) {
-    const yc = y + 0.5, xs = [];
+  for (let Y = Math.floor(minY * K); Y <= Math.ceil(maxY * K); Y++) {
+    const yc = (Y + 0.5) / K, xs = [];
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i], b = pts[(i + 1) % pts.length];
       if ((a[1] <= yc && b[1] > yc) || (b[1] <= yc && a[1] > yc)) xs.push(a[0] + ((yc - a[1]) / (b[1] - a[1])) * (b[0] - a[0]));
     }
     xs.sort((p, q) => p - q);
-    for (let i = 0; i + 1 < xs.length; i += 2) for (let x = Math.round(xs[i]); x < Math.round(xs[i + 1]); x++) P(x, y, col);
+    for (let i = 0; i + 1 < xs.length; i += 2) for (let X = Math.round(xs[i] * K); X < Math.round(xs[i + 1] * K); X++) Q(X, Y, col);
   }
 }
+// a line one world pixel thick, placed on the fine grid
 function line(x0, y0, x1, y1, col, a = 1) {
-  const n = Math.max(1, Math.round(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
-  for (let i = 0; i <= n; i++) { const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t; if (a >= 1) P(x, y, col); else PA(x, y, col, a); }
+  if (a < 1) { const n = Math.max(1, Math.round(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)))); for (let i = 0; i <= n; i++) { const t = i / n; PA(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, col, a); } return; }
+  const n = Math.max(1, Math.round(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * K));
+  for (let i = 0; i <= n; i++) { const t = i / n, X = Math.floor((x0 + (x1 - x0) * t) * K), Y = Math.floor((y0 + (y1 - y0) * t) * K); for (let j = 0; j < K; j++) for (let k = 0; k < K; k++) Q(X + k, Y + j, col); }
+}
+// a hairline (one fine pixel thick)
+function FL(x0, y0, x1, y1, col, a = 1) {
+  const n = Math.max(1, Math.round(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * K));
+  for (let i = 0; i <= n; i++) { const t = i / n; F(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, col, a); }
 }
 function glow(cx, cy, r, col, a, steps = 6) {
   const c = rgb(col);
-  for (let y = Math.floor(cy - r); y <= cy + r; y++) for (let x = Math.floor(cx - r); x <= cx + r; x++) {
-    const d = Math.hypot(x - cx, y - cy) / r;
+  for (let Y = Math.floor((cy - r) * K); Y <= (cy + r) * K; Y++) for (let X = Math.floor((cx - r) * K); X <= (cx + r) * K; X++) {
+    const d = Math.hypot((X + 0.5) / K - cx, (Y + 0.5) / K - cy) / r;
     if (d >= 1) continue;
-    const k = Math.floor((1 - d) * (1 - d) * steps + bay(x, y)) / steps;
-    if (k > 0) PA(x, y, c, k * a);
+    const k = Math.floor((1 - d) * (1 - d) * steps + bay(X, Y)) / steps;
+    if (k > 0) QA(X, Y, c, k * a);
   }
 }
 // dithered vertical gradient through colour stops (pixel-art banding)
 function vgrad(y0, y1, stops, steps = 6) {
   const cs = stops.map((s) => (typeof s === "string" ? rgb(s) : s)), n = cs.length - 1;
-  return (x, y) => {
-    const t = clamp((y - y0) / Math.max(1, y1 - y0), 0, 0.9999) * n, i = Math.floor(t), f = t - i;
-    return mixc(cs[i], cs[i + 1], Math.min(1, Math.floor(f * steps + bay(x, y)) / steps));
+  return (x, y, X, Y) => {
+    const fy = Y != null ? (Y + 0.5) / K : y, t = clamp((fy - y0) / Math.max(1, y1 - y0), 0, 0.9999) * n, i = Math.floor(t), f = t - i;
+    return mixc(cs[i], cs[i + 1], Math.min(1, Math.floor(f * steps + (X != null ? bay(X, Y) : bay(x, y))) / steps));
   };
 }
 // plaster wall with a shaded right side and tiny specks
 function plaster(base, shadeCol, xShade) {
-  const b = rgb(base), s = rgb(shadeCol), bd = mixc(b, [0, 0, 0], 0.06), sd = mixc(s, [0, 0, 0], 0.06);
-  return (x, y) => { const sh = x >= xShade + (bay(x, y) > 0.5 ? 1 : 0); const sp = hash(x, y) < 0.05; return sh ? (sp ? sd : s) : sp ? bd : b; };
+  const b = rgb(base), s = rgb(shadeCol), bd = mixc(b, [0, 0, 0], 0.06), sd = mixc(s, [0, 0, 0], 0.06), bl = mixc(b, [255, 255, 255], 0.25);
+  return (x, y, X = x * K, Y = y * K) => {
+    const sh = X >= xShade * K + (bay(X, Y) > 0.5 ? 1 : 0), h = hash(X, Y >> 1);
+    return sh ? (h < 0.05 ? sd : s) : h < 0.04 ? bd : h > 0.985 ? bl : b;
+  };
 }
 // tiled roof: courses of 4px with seams, right half in shade
 function tiles(yRef, cols, cx, seam = 6) {
-  const b = rgb(cols[0]), d = rgb(cols[1]), l = rgb(cols[2]), bs = mixc(b, [0, 0, 0], 0.18), ls = mixc(l, [0, 0, 0], 0.18);
-  return (x, y) => {
-    const ry = y - yRef, course = Math.floor(ry / 4), py = ry - course * 4;
-    const right = cx != null && x > cx + (bay(x, y) - 0.5) * 6;
-    if (py === 3) return d;
+  const b = rgb(cols[0]), d = rgb(cols[1]), l = rgb(cols[2]), bs = mixc(b, [0, 0, 0], 0.18), ls = mixc(l, [0, 0, 0], 0.18), bm = mixc(b, d, 0.35), bms = mixc(bs, d, 0.35);
+  const H = 4 * K, Wd = seam * K;
+  return (x, y, X = x * K, Y = y * K) => {
+    const ry = Y - yRef * K, course = Math.floor(ry / H), py = ry - course * H;
+    const right = cx != null && X > cx * K + (bay(X, Y) - 0.5) * 12;
+    if (py === H - 1) return d;
     if (py === 0) return right ? ls : l;
-    if ((((x + (course & 1) * (seam >> 1)) % seam) + seam) % seam === 0) return d;
+    const px2 = ((((X + (course & 1) * (Wd >> 1)) % Wd) + Wd) % Wd);
+    if (px2 === 0) return d;
+    if (py >= H - 3 || px2 === Wd - 1) return right ? bms : bm;
     return right ? bs : b;
   };
 }
@@ -138,28 +167,35 @@ function stoneFn(x0, y0, cols, bw = 12, bh = 5) {
     return t < 0.22 ? c[1] : t > 0.85 ? c[2] : c[0];
   };
 }
-// leafy clump lit from the top-left
+// leafy clump lit from the top-left (traced on the fine grid)
 function clump(cx, cy, r, cols) {
-  const c = cols.map(rgb);
-  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
-    const d2 = x * x + y * y;
-    if (d2 > r * r) continue;
-    const d = Math.sqrt(d2) / r, X = cx + x, Y = cy + y;
-    if (d > 0.84 && hash(X, Y) < (d - 0.84) * 5) continue;
-    const l = -(x * 0.62 + y * 0.78) / r + (hash(X >> 1, Y >> 1) - 0.5) * 0.4 + (bay(X, Y) - 0.5) * 0.3;
-    P(X, Y, l > 0.4 ? c[0] : l > -0.08 ? c[1] : l > -0.55 ? c[2] : c[3]);
+  const c = cols.map(rgb), R0 = r + 0.5, ox = cx + 0.5, oy = cy + 0.5;
+  for (let Y = Math.floor((cy - r - 1) * K); Y <= (cy + r + 1) * K; Y++) for (let X = Math.floor((cx - r - 1) * K); X <= (cx + r + 1) * K; X++) {
+    const x = (X + 0.5) / K - ox, y = (Y + 0.5) / K - oy, d2 = x * x + y * y;
+    if (d2 > R0 * R0) continue;
+    const d = Math.sqrt(d2) / R0;
+    if (d > 0.8 && hash(X, Y) < (d - 0.8) * 4.5) continue;
+    const leaf = hash(X >> 1, (Y + (X >> 1)) >> 1) * 0.65 + hash(X, Y) * 0.35;
+    const l = -(x * 0.62 + y * 0.78) / R0 + (leaf - 0.5) * 0.6 + (bay(X, Y) - 0.5) * 0.25;
+    Q(X, Y, l > 0.42 ? c[0] : l > -0.06 ? c[1] : l > -0.52 ? c[2] : c[3]);
   }
 }
 
 // ---------- sky ----------
 function stars(amount, seed, maxY) {
   if (amount <= 0) return;
-  const r = rng(seed), n = Math.floor(320 * amount);
+  const r = rng(seed), n = Math.floor(520 * amount);
   for (let i = 0; i < n; i++) {
-    const x = Math.floor(r() * VW), y = Math.floor(r() * maxY), s = r(), b = r();
+    const X = Math.floor(r() * VW * K), Y = Math.floor(r() * maxY * K), s = r(), b = r(), y = Y / K;
     const col = s < 0.12 ? "#fff1c8" : s < 0.25 ? "#c4dcff" : s < 0.33 ? "#ffd0ec" : "#ffffff";
-    if (s > 0.965) { PA(x, y, col, amount); for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) PA(x + dx, y + dy, col, 0.45 * amount); }
-    else PA(x, y, col, clamp(1.15 - y / maxY, 0.15, 1) * (0.35 + b * 0.65) * amount);
+    if (s > 0.975) {
+      const X0 = Math.floor(X / K) * K, Y0 = Math.floor(Y / K) * K;
+      PA(X0 / K, Y0 / K, col, amount);
+      for (const [dx, dy] of [[-1, 0], [-1, 1], [2, 0], [2, 1], [0, -1], [1, -1], [0, 2], [1, 2]]) QA(X0 + dx, Y0 + dy, col, 0.55 * amount);
+      for (const [dx, dy] of [[-2, 0], [3, 1], [1, -2], [0, 3]]) QA(X0 + dx, Y0 + dy, col, 0.25 * amount);
+    }
+    else if (s > 0.9) PA(X / K, y, col, clamp(1.15 - y / maxY, 0.2, 1) * (0.4 + b * 0.6) * amount);
+    else QA(X, Y, col, clamp(1.15 - y / maxY, 0.15, 1) * (0.35 + b * 0.65) * amount);
   }
 }
 function skyBody(T, horizon, pos = {}) {
@@ -173,7 +209,7 @@ function skyBody(T, horizon, pos = {}) {
   if (k === "moon") {
     const [mx, my] = pos.moon || [396, 50];
     glow(mx, my, 80, "#7d96ff", 0.4); disc(mx, my, 13, "#f7f2de");
-    for (let y = -13; y <= 13; y++) for (let x = -13; x <= 13; x++) if (x * x + y * y <= 169 && (x - 5) * (x - 5) + (y + 3) * (y + 3) > 200) P(mx + x, my + y, "#d9d2bc");
+    fill(mx - 14, my - 14, mx + 15, my + 15, (x, y) => { const u = x - mx - 0.5, v = y - my - 0.5; return u * u + v * v <= 182 && (u - 5) ** 2 + (v + 3) ** 2 > 200; }, "#d9d2bc");
     disc(mx - 5, my - 5, 3, "#e4dcc2"); disc(mx + 4, my + 6, 2, "#e4dcc2"); disc(mx + 6, my - 7, 1, "#e4dcc2"); disc(mx - 7, my + 5, 1, "#e4dcc2");
   }
 }
@@ -185,21 +221,22 @@ function cloud(cx, cy, w, seed, cols) {
   }
   const inside = (x, y) => { if (y > 3) return false; for (const b of bl) if ((x - b[0]) ** 2 + (y - b[1]) ** 2 <= b[2] * b[2]) return true; return false; };
   const hw = Math.ceil(w / 2 + 10), top = -Math.ceil(w * 0.3 + 10);
-  for (let y = top; y <= 3; y++) for (let x = -hw; x <= hw; x++) {
+  for (let Y = top * K; Y <= 4 * K; Y++) for (let X = -hw * K; X <= hw * K; X++) {
+    const x = (X + 0.5) / K, y = (Y + 0.5) / K;
     if (!inside(x, y)) continue;
-    const o = bay(x, y) > 0.5 ? 1 : 0;
+    const o = bay(X, Y) * 1.2;
     let col = cols[1];
-    if (!inside(x - 1, y - 2 - o)) col = cols[0];
-    else if (y >= 2 - o || !inside(x + 1, y + 3 + o)) col = cols[2];
-    P(cx + x, cy + y, col);
+    if (!inside(x - 1, y - 1.5 - o)) col = cols[0];
+    else if (y >= 2.2 - o || !inside(x + 1, y + 2.5 + o)) col = cols[2];
+    Q(cx * K + X, cy * K + Y, col);
   }
 }
 function cloudSprite(w, seed, cols) {
   const prev = RB, H = Math.ceil(w * 0.3 + 18), W = w + 24;
-  RB = newRaster(W, H); RB.cz = -1;
-  cloud(W >> 1, H - 4, w, seed, cols);
-  const cv = makeCanvas(W, H);
-  cv.getContext("2d").putImageData(new ImageData(RB.d, W, H), 0, 0);
+  RB = newRaster(W * K, H * K); RB.cz = -1;
+  cloud(W >> 1, H - 5, w, seed, cols);
+  const cv = makeCanvas(W * K, H * K);
+  cv.getContext("2d").putImageData(new ImageData(RB.d, W * K, H * K), 0, 0);
   RB = prev;
   return cv;
 }
@@ -229,14 +266,19 @@ function win(env, x, y, w, h, o = {}) {
   if (lit) {
     const cz = RB.cz; RB.cz = -1;
     R(x, y, w, h, vgrad(y, y + h, o.glass || ["#fff3c0", "#ffcc6a", "#ff9d3c"], 3));
+    // curtains or a little silhouette in some windows
+    const k = hash(x * 5, y * 3);
+    if (k < 0.45) { const cc = ["#ff9ab8", "#fff0d8", "#9ad8c8", "#ffd27a"][Math.floor(k * 9) % 4]; FR(x, y, w * 0.28, h, cc); FR(x + w * 0.72, y, w * 0.28, h, cc); FL(x + w * 0.28, y, x + w * 0.2, y + h, darken(cc, 0.2)); }
+    else if (k < 0.6) { FR(x + w * 0.55, y + h - 5, 2, 5, "#7a4a3a"); disc(x + w * 0.55 + 0.5, y + h - 7, 1, "#7a4a3a"); }
     RB.cz = cz;
     env.lights.push({ x: x + w / 2, y: y + h / 2, r: Math.max(w, h) * 1.6 + 5, col: o.lightCol || "#ffa646", a: 0.3 });
   } else {
-    R(x, y, w, h, (gx, gy) => ((gx - x + (gy - y)) % 7 < 2 && gy > y ? "#7f9fd0" : gy === y ? "#24305a" : "#33406c"));
+    R(x, y, w, h, (gx, gy, X, Y) => { const u = X - x * K, v = Y - y * K; if (v < 2) return "#222c54"; const d = (u + v) % 16; return d < 3 ? "#8eacd8" : d < 4 ? "#5a6c9c" : v > h * K - 3 ? "#2a3660" : "#34416e"; });
   }
   if (w >= 6) VL(x + (w >> 1), y, y + h - 1, fr);
   if (h >= 9) HL(x, x + w - 1, y + Math.round(h * 0.42), fr);
   if (o.arch) { P(x, y, fr); P(x + w - 1, y, fr); if (w > 6) { P(x + 1, y, fr); P(x + w - 2, y, fr); P(x, y + 1, fr); P(x + w - 1, y + 1, fr); } }
+  FL(x - 1, y - 1, x + w, y - 1, lighten(fr, 0.3));
   if (o.sill) R(x - 2, y + h + 1, w + 4, 1, o.sill);
   if (o.box) {
     R(x - 1, y + h + 2, w + 2, 2, "#6b4428");
@@ -246,22 +288,28 @@ function win(env, x, y, w, h, o = {}) {
 
 function palm(bx, by, lean, h, seed) {
   RB.cz = 0.04;
-  const TR = ["#c8945a", "#9a6a3a", "#6e4624"], pts = [];
-  for (let i = 0; i <= h; i++) {
-    const t = i / h, x = bx + lean * t * t * 34, y = by - i, w = Math.round(3.2 - t * 1.4);
-    pts.push([x, y]);
-    for (let j = -w; j <= w; j++) P(x + j, y, i % 6 === 0 ? TR[2] : j <= -w + 1 ? TR[0] : j >= w ? TR[2] : TR[1]);
-  }
-  const [tx, ty] = pts[h], LF = ["#9ad86a", "#4fae4a", "#2e7a3a"];
-  for (const a of [-2.95, -2.5, -2.05, -1.35, -0.9, -0.4, 0.05, -1.65]) {
-    const len = 26 + hash(seed, Math.round(a * 10) + 50) * 10;
-    for (let s = 0; s < len; s++) {
-      const u = s / len, x = tx + Math.cos(a) * s, y = ty + Math.sin(a) * s + u * u * 16;
-      P(x, y, LF[0]); P(x, y + 1, LF[1]);
-      if (s % 2 === 0 && s > 2) { const ll = Math.round((1 - u) * 5 + 2); for (let k = 1; k <= ll; k++) P(x + Math.sign(Math.cos(a)) * k * 0.4, y + 1 + k, k > ll - 2 ? LF[2] : LF[1]); }
+  const TR = ["#d8a468", "#b07c46", "#8a5a32", "#6a4224"], pts = [];
+  for (let Y = by * K; Y >= (by - h) * K; Y--) {
+    const i = by - Y / K, t = i / h, x = bx + lean * t * t * 34, w = 3.4 - t * 1.5;
+    if (Y % K === 0) pts.push([x, Y / K]);
+    for (let X = Math.round((x - w) * K); X <= Math.round((x + w) * K); X++) {
+      const u = (X / K - x) / w, ring = ((Y + Math.round(u * 2)) % 9) < 2;
+      Q(X, Y, ring ? (u < -0.3 ? TR[2] : TR[3]) : u < -0.55 ? TR[0] : u > 0.5 ? TR[2] : hash(X, Y >> 2) < 0.15 ? TR[2] : TR[1]);
     }
   }
-  disc(Math.round(tx) - 2, ty + 3, 2, "#6a4220"); disc(Math.round(tx) + 2, ty + 4, 2, "#5a3618"); P(Math.round(tx) - 3, ty + 2, "#9a6a3a");
+  const [tx, ty] = pts[pts.length - 1], LF = ["#b4e47a", "#6cc256", "#3f9a44", "#2a7036"];
+  for (const a of [-2.95, -2.5, -2.05, -1.35, -0.9, -0.4, 0.05, -1.65, -2.75, -0.15]) {
+    const len = 26 + hash(seed, Math.round(a * 10) + 50) * 10;
+    for (let s2 = 0; s2 < len; s2 += 0.5) {
+      const u = s2 / len, x = tx + Math.cos(a) * s2, y = ty + Math.sin(a) * s2 + u * u * 16, dir = Math.sign(Math.cos(a)) || 1;
+      F(x, y, LF[0]); F(x, y + 0.5, LF[1]);
+      if (Math.round(s2 * 2) % 2 === 0 && s2 > 2) {
+        const ll = (1 - u) * 6 + 2;
+        for (let k = 0.5; k <= ll; k += 0.5) { F(x + dir * k * 0.35, y + 0.5 + k, k > ll - 1.5 ? LF[3] : k > ll * 0.5 ? LF[2] : LF[1]); F(x - dir * k * 0.25, y + 0.5 + k * 0.8, k > ll - 1 ? LF[3] : LF[2]); }
+      }
+    }
+  }
+  for (const [dx, dy, r] of [[-2, 3, 2], [2, 4, 2], [0, 5, 1.6]]) { disc(Math.round(tx) + dx, ty + dy, Math.floor(r), "#7a4a22"); F(Math.round(tx) + dx, ty + dy - 0.5, "#b07a46"); }
 }
 function rock(cx, by, w, h, moss) {
   const RK = ["#c8c2b4", "#a29c8e", "#7a756a", "#55514a"], MS = ["#8fd468", "#4fa84a"];
@@ -295,8 +343,14 @@ function stringLights(env, x0, y0, x1, y1, sag, cols, every = 6) {
 const LEAF = ["#9ad86a", "#58b04c", "#36843e", "#246634"];
 function shadeX(x0, w, cols) { return (x) => (x <= x0 ? cols[0] : x >= x0 + w - Math.max(2, Math.round(w * 0.28)) ? cols[2] : cols[1]); }
 // squiggly pixel "lettering" for shop signs and menus
+const GLYPHS = ["111001101101101", "110101101101111", "101101101101111", "111101101101101", "010101001001011", "101111101101111", "011100110101111", "111100111001111", "110010010010111", "011101111101101"];
 function scribble(x, y, w, col, seed) {
-  for (let i = 0; i < w; i++) { const h = hash(x + i, seed); if (h < 0.55) P(x + i, y + (h < 0.18 ? 0 : 1), col); if (h > 0.8) P(x + i, y + 2, col); if (i % 5 === 4) i++; }
+  const X0 = Math.round(x * K), Y0 = Math.round(y * K), W = Math.round(w * K);
+  for (let gx = 0; gx + 3 <= W; gx += 4) {
+    if (hash(X0 + gx, seed + 7) < 0.14) continue;
+    const g = GLYPHS[Math.floor(hash(X0 + gx, seed) * GLYPHS.length)];
+    for (let j = 0; j < 5; j++) for (let i = 0; i < 3; i++) if (g[j * 3 + i] === "1") Q(X0 + gx + i, Y0 + j, col);
+  }
 }
 function plantPot(x, gy, w, h, leafR) {
   R(x, gy - h, w, h, shadeX(x, w, ["#e8865a", "#c8663a", "#9a4a2a"])); R(x - 1, gy - h, w + 2, 2, "#d8744a");
@@ -309,13 +363,13 @@ function plantPot(x, gy, w, h, leafR) {
 // =====================================================================
 function tower(env, x, w, top, base, cols, o = {}) {
   const [L, M, D, WN] = cols, sh = x + w - Math.max(2, Math.round(w * 0.3));
-  R(x, top, w, base - top, (gx, gy) => (gx >= sh + (bay(gx, gy) > 0.5 ? 1 : 0) ? D : gx <= x ? L : M));
+  R(x, top, w, base - top, (gx, gy, X, Y) => (X >= sh * K + (bay(X, Y) > 0.5 ? 1 : 0) ? D : X <= x * K ? L : X === x * K + 1 ? lighten(M, 0.12) : M));
   const ws = o.ws || 3, hs = o.hs || 4;
   for (let yy = top + 3; yy < base - 2; yy += hs) {
     if (o.bands) { HL(x + 1, x + w - 2, yy, WN); if (env.lk > 0) for (let xx = x + 2; xx < x + w - 2; xx += 2) if (hash(xx, yy) < 0.35 * env.lk) emissive(() => P(xx, yy, "#ffe9b0")); continue; }
     for (let xx = x + 2; xx < x + w - 2; xx += ws) {
-      if (env.lk > 0 && hash(xx * 3 + 1, yy * 5) < (o.lit || 0.45) * env.lk) emissive(() => P(xx, yy, hash(xx, yy) < 0.5 ? "#ffe6a0" : "#fff4d6"));
-      else P(xx, yy, WN);
+      if (env.lk > 0 && hash(xx * 3 + 1, yy * 5) < (o.lit || 0.45) * env.lk) emissive(() => FR(xx, yy, 1, 1.5, hash(xx, yy) < 0.5 ? "#ffe6a0" : "#fff4d6"));
+      else { FR(xx, yy, 1, 1.5, WN); F(xx, yy, lighten(WN, 0.25)); }
     }
   }
   const cx = x + Math.floor(w / 2);
@@ -351,7 +405,14 @@ function cityskyline(env) {
 function mall(env) {
   RB.cz = 0.5;
   const x = 286, top = 96;
-  R(x, top, VW - x, 186 - top, (gx, gy) => ((gx - x) % 12 === 0 ? "#7a86a8" : (gy - top) % 8 === 0 ? "#8a96b8" : (gx - x) % 12 < 4 && (gy - top) % 8 < 3 ? "#c4d8f0" : "#98b4da"));
+  R(x, top, VW - x, 186 - top, (gx, gy, X, Y) => {
+    const u = (X - x * K) % (12 * K), v = (Y - top * K) % (8 * K);
+    if (u === 0) return "#6a7698"; if (u === 1) return "#aab6d0";
+    if (v === 0) return "#7e8aac"; if (v === 1) return "#b4c2dc";
+    if (u === 6 * K) return "#8a9cc0";
+    const r = (X * 0.5 + Y) % 46;
+    return r < 7 ? "#d0e2f6" : r < 9 ? "#b0c8e8" : v > 8 * K - 4 ? "#8aa6cc" : "#9ab6dc";
+  });
   if (env.lk > 0) for (let yy = top + 1; yy < 184; yy += 8) for (let xx = x + 1; xx < VW; xx += 12) if (hash(xx, yy) < 0.32 * env.lk) emissive(() => R(xx + 1, yy + 1, 10, 5, hash(xx, yy + 1) < 0.5 ? "#ffe2a8" : "#fff2d6"));
   R(x - 2, top - 4, VW - x + 2, 4, (gx, gy) => (gy === top - 4 ? "#ffffff" : "#d8dce8"));
   // roof billboard on a steel frame (pictures are animated on top)
@@ -425,11 +486,25 @@ function shophouse(env, x, w, top, o) {
     const y = top + 6 + f * 24;
     for (const wx of [x + 5, x + w - 5 - ww]) {
       win(env, wx, y, ww, 13, { frame: "#5a4636" });
-      for (let gx = wx + 1; gx < wx + ww; gx += 3) VL(gx, y, y + 12, "#3a3040");
+      for (let gx = wx + 1; gx < wx + ww - 0.5; gx += 2) FL(gx, y, gx, y + 12.5, "#3a3040");
+      for (const gy of [y + 3, y + 9.5]) for (let gx = wx + 1; gx < wx + ww - 1; gx += 2) { F(gx + 0.5, gy, "#3a3040"); F(gx + 1, gy + 0.5, "#3a3040"); F(gx + 1.5, gy, "#3a3040"); }
     }
-    R(x + 2, y + 15, w - 4, 1, "#6a5a5a"); for (let gx = x + 3; gx < x + w - 3; gx += 3) VL(gx, y + 15, y + 18, "#6a5a5a"); HL(x + 2, x + w - 3, y + 18, "#6a5a5a");
+    R(x + 2, y + 15, w - 4, 1, "#6a5a5a"); FL(x + 2, y + 15, x + w - 2.5, y + 15, "#9a8a8a");
+    for (let gx = x + 3; gx < x + w - 3; gx += 1.5) FL(gx, y + 16, gx, y + 18, "#6a5a5a");
+    HL(x + 2, x + w - 3, y + 18, "#6a5a5a"); FL(x + 2, y + 19, x + w - 2.5, y + 19, "#000000", 0.18);
     for (let i = 0; i < 4; i++) clump(Math.round(x + 6 + i * ((w - 12) / 3)), y + 14, 2, LEAF);
-    if (top + 50 + f * 24 < 150) { const ax = x + (f % 2 ? w - 14 : 4); R(ax, y + 19, 10, 5, "#eceef2"); HL(ax, ax + 9, y + 23, "#b8bcc8"); for (let i = 1; i < 9; i += 2) P(ax + i, y + 21, "#a8acb8"); }
+    if (top + 50 + f * 24 < 150) {
+      const ax = x + (f % 2 ? w - 14 : 4);
+      R(ax, y + 19, 10, 5, "#eceef2"); FL(ax, y + 19, ax + 9.5, y + 19, "#ffffff"); HL(ax, ax + 9, y + 23, "#b8bcc8");
+      for (let i = 0; i < 6; i++) FL(ax + 4.5, y + 19.5 + i * 0.5, ax + 8.5, y + 19.5 + i * 0.5, i % 2 ? "#8a8e9c" : "#c8ccd6");
+      for (let i = 0; i < 3; i++) FL(ax + 1, y + 20 + i, ax + 3, y + 20 + i, "#a8acb8");
+      FL(ax + 9.5, y + 24, ax + 9.5, y + 27, "#7a7e8c");
+    }
+    // a washing line with tiny clothes
+    if (f === 0 && o.laundry) {
+      FL(x + 4, y + 20, x + w - 4, y + 20, "#ffffff", 0.7);
+      [["#ff8ab0", 3, 4], ["#7ad0ff", 2.5, 3.5], ["#ffffff", 3, 4.5], ["#ffd36a", 2.5, 3]].forEach(([cc, cw, chh], i) => { const cx = x + 8 + i * ((w - 16) / 3); FR(cx, y + 20.5, cw, chh, cc); FL(cx, y + 20.5 + chh, cx + cw - 0.5, y + 20.5 + chh, darken(cc, 0.25)); });
+    }
   }
   // shop sign + striped awning + half-open shutter
   const lit = env.lk > 0;
@@ -437,10 +512,25 @@ function shophouse(env, x, w, top, o) {
   HL(x + 2, x + w - 3, 150, "#ffffff");
   scribble(x + 6, 153, w - 12, o.ink, x);
   if (lit) env.lights.push({ x: x + w / 2, y: 154, r: w * 0.8, col: o.glow, a: 0.35 });
-  for (let i = 0; i < w; i++) for (let j = 0; j < 4; j++) P(x + i, 160 + j + (j === 3 && i % 4 < 2 ? 1 : 0), Math.floor(i / 4) % 2 ? "#ffffff" : o.awning);
-  R(x + 3, 165, w - 6, 21, (gx, gy) => (gy < 172 ? (gy % 2 ? "#9aa0ac" : "#c0c4ce") : lit ? "#ffe6b0" : "#4a4256"));
+  // scalloped, shaded awning
+  const aw = rgb(o.awning), wt = rgb("#ffffff");
+  for (let X = x * K; X < (x + w) * K; X++) {
+    const u = (X % (4 * K)) / (4 * K), bot = 164 * K + Math.round(Math.sin(u * Math.PI) * 2.4);
+    for (let Y = 160 * K; Y <= bot; Y++) {
+      const c = Math.floor(X / (4 * K)) % 2 ? wt : aw, v = Y - 160 * K;
+      Q(X, Y, v < 1 ? mixc(c, [255, 255, 255], 0.35) : v > 6 ? mixc(c, [30, 10, 30], 0.16) : c);
+    }
+  }
+  FR(x, 165.5, w, 1, "#000000", 0.22);
+  R(x + 3, 165, w - 6, 21, (gx, gy, X, Y) => (gy < 172 ? ["#8a909c", "#d4d8e0", "#b4b8c2"][Y % 3] : lit ? (Y % (4 * K) === 0 ? "#f0c890" : "#ffe6b0") : Y % (4 * K) === 0 ? "#3a3448" : "#4a4256"));
+  FR(x + 3, 172, w - 6, 0.5, "#6a6e7a");
   if (lit) env.lights.push({ x: x + w / 2, y: 180, r: w * 0.7, col: "#ffc070", a: 0.35 });
-  for (let i = 0; i < 6; i++) { const bx = Math.round(x + 5 + i * ((w - 12) / 5)); R(bx, 178 + (i % 2) * 2, 4, 8 - (i % 2) * 2, ["#ff6a5a", "#ffd34a", "#5ac8ff", "#7ad07a", "#ff8fd0", "#ffb04a"][i]); }
+  for (let i = 0; i < 6; i++) {
+    const bx = Math.round(x + 5 + i * ((w - 12) / 5)), by = 178 + (i % 2) * 2, cc = ["#ff6a5a", "#ffd34a", "#5ac8ff", "#7ad07a", "#ff8fd0", "#ffb04a"][i];
+    R(bx, by, 4, 8 - (i % 2) * 2, cc); FL(bx, by, bx + 3.5, by, lighten(cc, 0.4)); FR(bx + 0.5, by + 2, 3, 1.5, "#ffffff"); FL(bx + 3.5, by + 0.5, bx + 3.5, 185.5, darken(cc, 0.25));
+  }
+  // sign: a bright edge
+  FL(x + 2, 158.5, x + w - 2.5, 158.5, darken(o.sign, 0.3));
 }
 function streetPole(x, top) {
   RB.cz = 0.05;
@@ -448,12 +538,17 @@ function streetPole(x, top) {
   for (const [y, w] of [[top + 4, 10], [top + 12, 8]]) { HL(x - w, x + w, y, "#4a4656"); for (const s of [-w, -w / 2, w / 2, w]) P(x + s, y - 1, "#d8d4e0"); }
   R(x + 2, top + 26, 6, 9, "#5a5868"); HL(x + 2, x + 7, top + 26, "#7a788a");
 }
-function cables(points, sags, col) {
+function cables(points, sags, col, birds = []) {
   for (let k = 0; k < points.length - 1; k++) {
     const [x0, y0] = points[k], [x1, y1] = points[k + 1];
     sags.forEach((s, j) => {
-      const n = Math.abs(x1 - x0);
-      for (let i = 0; i <= n; i++) { const t = i / n; P(x0 + (x1 - x0) * t, y0 + j * 2 + (y1 - y0) * t + Math.sin(t * Math.PI) * s, col); }
+      const n = Math.abs(x1 - x0) * K, cy = (t) => y0 + j * 2 + (y1 - y0) * t + Math.sin(t * Math.PI) * s;
+      for (let i = 0; i <= n; i++) { const t = i / n; F(x0 + (x1 - x0) * t, cy(t), col); if (j === 1) F(x0 + (x1 - x0) * t, cy(t) + 0.5, col, 0.35); }
+      birds.forEach(([bx, bj]) => {
+        if (bj !== j || bx < Math.min(x0, x1) || bx >= Math.max(x0, x1)) return;
+        const by = cy((bx - x0) / (x1 - x0));
+        ell(bx - 0.5, by - 2.5, 1, 1, "#3a3448"); F(bx - 1, by - 3.5, "#3a3448"); F(bx - 1.5, by - 4, "#3a3448"); F(bx + 1, by - 2, "#3a3448"); F(bx + 1.5, by - 1.5, "#3a3448"); F(bx - 2, by - 3.5, "#ffb03a");
+      });
     });
   }
 }
@@ -552,35 +647,40 @@ function makeTrain(bg) {
 // CONCERT STAGE
 // =====================================================================
 function trussV(x, y0, y1, w) {
-  VL(x, y0, y1, "#d8dce6"); VL(x + w - 1, y0, y1, "#8e94a6");
-  for (let y = y0; y < y1; y += w) line(x, y, x + w - 1, y + w, "#aab0c0");
+  FR(x, y0, 1, y1 - y0, "#c4c8d4"); FR(x + w - 1, y0, 1, y1 - y0, "#8e94a6"); FL(x, y0, x, y1, "#ffffff"); FL(x + w - 0.5, y0, x + w - 0.5, y1, "#6a6e80");
+  for (let y = y0; y < y1; y += w / 2) { FL(x + 1, y, x + w - 1, y + w / 2, "#aab0c0"); FL(x + 1, y + w / 2, x + w - 1, y, "#7a8094"); FL(x + 1, y, x + w - 1.5, y, "#8e94a6"); }
 }
 function trussH(x0, x1, y, h) {
-  HL(x0, x1, y, "#d8dce6"); HL(x0, x1, y + h - 1, "#8e94a6");
-  for (let x = x0; x < x1; x += h) line(x, y + h - 1, x + h, y, "#aab0c0");
+  FR(x0, y, x1 - x0, 1, "#d8dce6"); FR(x0, y + h - 1, x1 - x0, 1, "#8e94a6"); FL(x0, y, x1, y, "#ffffff");
+  for (let x = x0; x < x1; x += h / 2) { FL(x, y + h - 1, x + h / 2, y + 1, "#aab0c0"); FL(x, y + 1, x + h / 2, y + h - 1, "#7a8094"); FL(x, y + 1, x, y + h - 1.5, "#8e94a6"); }
 }
 function speaker(x, y, w, h) {
-  R(x, y, w, h, "#1e1c26"); HL(x, x + w - 1, y, "#3a3846"); VL(x, y, y + h - 1, "#34323e");
+  R(x, y, w, h, (gx, gy, X, Y) => ((X + Y) % 2 === 0 && (X >> 1) % 2 === 0 ? "#2a2834" : "#1e1c26"));
+  FL(x, y, x + w - 0.5, y, "#4a4858"); FL(x, y, x, y + h - 0.5, "#3a3846"); FL(x, y + h - 0.5, x + w - 0.5, y + h - 0.5, "#0e0c14");
   const r = Math.min(w, h) / 2 - 2;
-  if (r >= 2) { disc(x + w / 2, y + h / 2, Math.floor(r), "#3a3848"); disc(x + w / 2, y + h / 2, Math.max(1, Math.floor(r / 2)), "#121018"); P(x + w / 2 - 1, y + h / 2 - 1, "#6a6878"); }
+  if (r >= 2) {
+    const cx = x + w / 2, cy = y + h / 2;
+    fill(cx - r - 1, cy - r - 1, cx + r + 1, cy + r + 1, (u, v) => (u - cx) ** 2 + (v - cy) ** 2 <= r * r, (gx, gy, X, Y) => { const d = Math.hypot((X + 0.5) / K - cx, (Y + 0.5) / K - cy) / r; return d > 0.85 ? "#4a4858" : d > 0.7 ? "#2a2834" : d < 0.32 ? "#121018" : (X + Y) % 3 === 0 ? "#3a3848" : "#33313f"; });
+    F(cx - r * 0.5, cy - r * 0.6, "#7a788a"); F(cx - r * 0.5 + 0.5, cy - r * 0.6, "#5a5868");
+  }
 }
 function stageScene(env) {
   const evening = env.tod === "dusk" || env.tod === "night";
   // stands full of fans at both sides
   RB.cz = 0.6;
-  for (const [x0, x1] of [[0, 40], [440, VW]]) for (let y = 120; y < 212; y++) for (let x = x0; x < x1; x++) {
-    const row = Math.floor((y - 120) / 6), py = (y - 120) % 6;
-    P(x, y, py === 0 ? "#6a6488" : "#4a4466");
-    if ((py === 3 || py === 4) && hash(x >> 1, row) < 0.6) {
-      const col = ["#ff9a3a", "#ffd23a", "#ff7aa8", "#4fe0c8", "#ffffff"][Math.floor(hash(x >> 1, row + 9) * 5)];
-      if (py === 3 && evening && hash(x, row + 3) < 0.5) emissive(() => P(x, y - 1, col));
-      P(x, y, py === 3 ? "#2a2238" : evening ? "#2a2238" : col);
+  for (const [x0, x1] of [[0, 40], [440, VW]]) {
+    R(x0, 120, x1 - x0, 92, (x, y, X, Y) => { const py = (Y - 120 * K) % (6 * K); return py === 0 ? "#7a7498" : py === 1 ? "#6a6488" : py > 6 * K - 3 ? "#3a3456" : "#4a4466"; });
+    for (let row = 0; row < 15; row++) for (let x = x0 + 1; x < x1 - 1; x += 2.5) {
+      if (hash(Math.round(x * 2), row) > 0.7) continue;
+      const y = 120 + row * 6 + 2.5, col = ["#ff9a3a", "#ffd23a", "#ff7aa8", "#4fe0c8", "#ffffff"][Math.floor(hash(Math.round(x * 2), row + 9) * 5)];
+      FR(x - 0.5, y + 1.5, 2, 2, evening ? "#2a2238" : col); ell(x, y, 0, 0, ["#2a1e2e", "#3a2a24", "#4a3428"][Math.floor(hash(x, row) * 3)]);
+      if (hash(Math.round(x * 2), row + 3) < 0.4) { const sx = x + (hash(x, row + 5) < 0.5 ? -1 : 1.5); if (evening) emissive(() => { FR(sx, y - 3, 0.5, 3, col); F(sx, y - 3.5, "#ffffff"); }); else FR(sx, y - 3, 0.5, 3, col); }
     }
   }
   // backdrop with a dot grid
   RB.cz = 0.3;
-  R(40, 30, 400, 172, (x, y) => (x % 4 === 0 && y % 4 === 0 ? "#4a3c8a" : y < 120 ? "#241a4e" : "#1e1644"));
-  for (const lx of [140, 339]) emissive(() => { for (let y = 40; y < 176; y++) if (y % 3) P(lx, y, ["#ff7ac0", "#b88cff", "#7ad8ff"][Math.floor(y / 9) % 3]); });
+  R(40, 30, 400, 172, (x, y, X, Y) => { const u = X % 6, v = Y % 6; return u === 0 || v === 0 ? "#18113a" : u === 3 && v === 3 ? (hash(X, Y) < 0.08 ? "#8a6ad8" : "#4a3c8a") : y < 120 ? "#261c52" : "#1f1746"; });
+  for (const lx of [140, 339]) emissive(() => { for (let y = 40; y < 176; y += 0.5) { const c = ["#ff7ac0", "#b88cff", "#7ad8ff"][Math.floor(y / 9) % 3]; if (Math.floor(y * 2) % 3) { F(lx + 0.5, y, "#ffffff"); F(lx, y, c); F(lx + 1, y, c); } F(lx - 0.5, y, c, 0.35); F(lx + 1.5, y, c, 0.35); } });
   neonHeart(env, 98, 150, 8, "#ff6ab4"); neonHeart(env, 382, 150, 8, "#6ad8ff");
   for (const [sx2, sy2, col] of [[60, 136, "#ffe066"], [420, 136, "#ffe066"], [128, 132, "#b88cff"], [352, 132, "#b88cff"]]) emissive(() => { HL(sx2 - 2, sx2 + 2, sy2, col); VL(sx2, sy2 - 2, sy2 + 2, col); });
   emissive(() => R(150, 146, 180, 3, vgrad(146, 149, ["#ff7ac0", "#b88cff"], 2)));
@@ -612,6 +712,9 @@ function stageScene(env) {
     const board = (y - 200) % 9 === 0, refl = x > 160 && x < 320 && y < 236 && bay(x, y) < 0.35 * (1 - (y - 200) / 36);
     return refl ? "#6a3a8a" : board ? "#221a38" : y < 230 ? "#342a58" : "#2e2650";
   });
+  // glossy streaks: reflections of the lights and the stage edge
+  for (let i = 0; i < 10; i++) { const x = 58 + i * 40, col = ["#ff6ab0", "#6ad8ff", "#ffe066", "#b08cff", "#ff8a5a"][i % 5]; for (let y = 202; y < 262; y += 0.5) if (hash(i, Math.floor(y * 2)) < 0.75 - (y - 202) / 80) F(x + Math.sin(y * 0.8 + i) * 0.5, y, col, 0.5 - (y - 202) / 150); }
+  for (let y = 201; y < 262; y += 9) FL(0, y + 0.5, VW, y + 0.5, "#4a3e74", 0.6);
   for (let y = 201; y < 262; y += 9) for (let x = 0; x < VW; x++) if (hash(x >> 3, y) < 0.08) P(x, y + 1, "#3e3460");
   for (const [lx, col] of [[120, "#ff6ab4"], [240, "#b88cff"], [360, "#6ad8ff"]]) env.lights.push({ x: lx, y: 232, r: 70, sy: 3, col, a: 0.4 });
   env.screen = [150, 40, 180, 98];
@@ -635,29 +738,34 @@ function stripeCanvas(w, h, a, b) {
 // limestone sea stacks with jungle on top
 function karst(env, cx, base, w, h, seed) {
   const r = rng(seed), top = base - h, rows = [];
-  for (let y = top; y < base; y++) {
-    const t = (y - top) / h;
+  for (let Y = top * K; Y < base * K; Y++) {
+    const y = Y / K, t = (y - top) / h;
     let half = (w / 2) * (t < 0.22 ? Math.sqrt(t / 0.22) * 0.92 : 1 - (t - 0.22) * 0.12) * (1 + Math.sin(y / 6 + seed) * 0.05);
     if (t > 0.88) half *= 0.9;
-    rows.push([y, half]);
-    for (let x = Math.round(cx - half); x <= Math.round(cx + half); x++) {
-      const u = (x - cx) / half, streak = hash(x >> 1, seed) > 0.72 && hash(x, y >> 3) > 0.3;
-      P(x, y, u < -0.6 ? "#e6d6b6" : u > 0.55 ? (streak ? "#6e604e" : "#8c7c64") : streak ? "#9a8a70" : t > 0.86 ? "#8a7a66" : "#c6b494");
+    if (Y % K === 0) rows.push([y, half]);
+    for (let X = Math.round((cx - half) * K); X <= Math.round((cx + half) * K); X++) {
+      const u = (X / K - cx) / half, streak = hash(X >> 2, seed) > 0.72 && hash(X, Y >> 4) > 0.3, crev = hash(X >> 1, seed + 3) > 0.9 && hash(X, Y >> 3) > 0.45;
+      const edge = u < -0.6 + (bay(X, Y) - 0.5) * 0.1;
+      Q(X, Y, crev ? "#5e5244" : edge ? (hash(X, Y) < 0.1 ? "#d6c6a6" : "#e6d6b6") : u > 0.55 ? (streak ? "#6e604e" : "#8c7c64") : streak ? "#9a8a70" : t > 0.86 ? "#8a7a66" : hash(X, Y >> 1) < 0.06 ? "#b4a284" : "#c6b494");
     }
   }
   for (let i = 0; i < w / 3; i++) { const [y, half] = rows[Math.floor(r() * rows.length * 0.3)]; clump(Math.round(cx + (r() * 2 - 1) * half * 0.9), y, 2 + Math.floor(r() * 4), LEAF); }
   for (let i = 0; i < w / 6; i++) { const [y, half] = rows[Math.floor(rows.length * (0.3 + r() * 0.45))]; clump(Math.round(cx + (r() < 0.5 ? -1 : 1) * half * (0.6 + r() * 0.35)), y, 1 + Math.floor(r() * 3), LEAF); }
-  for (let x = Math.round(cx - w / 2) - 2; x <= cx + w / 2 + 2; x++) if (hash(x, seed) > 0.3) P(x, base, "#e6f8ff");
+  for (let i = 0; i < 8; i++) { const vx = cx + (r() * 2 - 1) * w * 0.4, vy = rows[Math.floor(rows.length * 0.2)][0], len = 6 + r() * 14; for (let k = 0; k < len; k += 0.5) F(vx + Math.sin(k / 3 + i) * 0.8, vy + k, k % 2 ? "#3f9a44" : "#6cc256"); }
+  for (let X = Math.round((cx - w / 2 - 2) * K); X <= (cx + w / 2 + 2) * K; X++) if (hash(X, seed) > 0.25) { Q(X, base * K, "#e6f8ff"); if (hash(X, seed + 1) > 0.6) Q(X, base * K + 1, "#bfe8f8"); }
 }
 function beachShack(env, x, gy) {
   RB.cz = 0.08;
   const BB = ["#e8cc7a", "#c8a050", "#9a7434"];
   for (const px2 of [x + 2, x + 40, x + 78]) R(px2, gy - 52, 4, 52, (gx, gy2) => (gy2 % 7 === 0 ? BB[2] : gx === px2 ? BB[0] : BB[1]));
-  R(x + 4, gy - 22, 76, 22, (gx) => ((gx - x) % 4 === 0 ? BB[2] : (gx - x) % 4 === 1 ? BB[0] : BB[1]));
+  R(x + 4, gy - 22, 76, 22, (gx, gy2, X, Y) => { const u = (X - x * K) % (4 * K); return u === 0 ? BB[2] : u === 1 ? BB[0] : hash(X >> 1, Y >> 3) < 0.12 ? "#b8904a" : (Y + X) % 11 === 0 ? "#d8b464" : BB[1]; });
   R(x + 1, gy - 25, 82, 3, "#8a5a34"); HL(x + 1, x + 82, gy - 25, "#b07a46");
   for (const [cx, col] of [[x + 16, "#7ac850"], [x + 30, "#ff8ab0"], [x + 62, "#ffd04a"]]) { disc(cx, gy - 29, 3, "#8a5a2a"); disc(cx - 1, gy - 30, 1, "#b07a46"); VL(cx + 2, gy - 36, gy - 30, col); }
-  poly([[x - 10, gy - 48], [x + 10, gy - 70], [x + 74, gy - 70], [x + 94, gy - 48]], (gx, gy2) => (hash(gx, gy2 >> 1) < 0.2 ? "#b8904a" : (gx + gy2 * 2) % 5 === 0 ? "#c8a058" : gy2 > gy - 52 ? "#c89a52" : "#e0bc6a"));
-  for (let i = x - 10; i < x + 94; i += 2) VL(i, gy - 49, gy - 46 + (hash(i, 3) < 0.5 ? 1 : 0), "#b08a46");
+  poly([[x - 10, gy - 48], [x + 10, gy - 70], [x + 74, gy - 70], [x + 94, gy - 48]], (gx, gy2, X, Y) => {
+    const st = hash(X, Y >> 3), lay = (Y - (gy - 70) * K) % 10;
+    return lay === 0 ? "#a07a3a" : st < 0.18 ? "#b08440" : st > 0.85 ? "#f0d080" : Y > (gy - 52) * K ? "#c89a52" : lay < 3 ? "#e8c878" : "#dcb464";
+  });
+  for (let i = x - 10; i < x + 94; i += 0.5) FL(i, gy - 49, i + (hash(i * 2, 5) - 0.5), gy - 46 + hash(i * 2, 3) * 2, hash(i * 2, 7) < 0.5 ? "#b08a46" : "#d8b060");
   R(x + 18, gy - 64, 48, 10, "#7a4a2a"); R(x + 19, gy - 63, 46, 8, "#a8683a");
   stringLights(env, x - 8, gy - 47, x + 92, gy - 47, 4, ["#ffd36a", "#ff7ab0", "#7ad8ff", "#a8ff7a"]);
 }
@@ -666,8 +774,15 @@ function umbrella(env, x, gy) {
   for (const lx of [x - 44, x + 22]) { R(lx, gy - 8, 24, 3, "#ffffff"); R(lx + (lx < x ? 0 : 21), gy - 14, 3, 7, "#ffffff"); line(lx + 2, gy - 5, lx + 2, gy, "#b8b0c0"); line(lx + 21, gy - 5, lx + 21, gy, "#b8b0c0"); }
   line(x, gy, x + 6, gy - 46, "#e8e2d6");
   const cx = x + 6, cy = gy - 46;
-  for (let y = -10; y <= 2; y++) { const w = Math.round(Math.sqrt(Math.max(0, 1 - (y / 11) ** 2)) * 26); for (let i = -w; i <= w; i++) P(cx + i, cy + y, Math.floor((Math.atan2(y + 12, i) * 8) / Math.PI) % 2 ? "#ffffff" : "#2ac0c0"); }
-  for (let i = -26; i <= 26; i += 4) P(cx + i, cy + 3, "#1a9a9a");
+  for (let Y = (cy - 10) * K; Y <= (cy + 3) * K; Y++) {
+    const y = Y / K - cy, w = Math.sqrt(Math.max(0, 1 - (y / 11) ** 2)) * 26.5;
+    for (let X = Math.round((cx - w) * K); X <= Math.round((cx + w) * K); X++) {
+      const i = X / K - cx, seg = Math.floor((Math.atan2(y + 12, i) * 8) / Math.PI), u = ((Math.atan2(y + 12, i) * 8) / Math.PI) % 1;
+      if (y > 2 && Math.abs(Math.sin(i / 26.5 * Math.PI * 4.5)) * 2 < y - 2) continue;
+      const base = seg % 2 ? "#ffffff" : "#2ac0c0", light = -i * 0.03 - y * 0.06;
+      Q(X, Y, u < 0.08 ? darken(base, 0.12) : light > 0.45 ? lighten(base, 0.35) : light < -0.3 ? darken(base, 0.14) : base);
+    }
+  }
 }
 function sandcastle(x, gy) {
   RB.cz = 0.04;
@@ -725,19 +840,39 @@ function cafeScene(env) {
   // wall with tiny polka hearts, wood wainscot
   RB.cz = 0.1;
   const [wx, wy, ww, wh] = [150, 38, 140, 98];
-  for (let y = 0; y < 200; y++) for (let x = 0; x < VW; x++) {
-    if (x >= wx && x < wx + ww && y >= wy && y < wy + wh) continue;
-    let col;
-    if (y < 6) col = y === 5 ? "#6a4228" : "#8a5a38";
-    else if (y < 150) col = x % 14 === 7 && y % 14 === 7 ? "#f6b4c6" : x % 14 === 0 ? "#f0dcbf" : "#f8e8cf";
-    else { const p = x % 40, q = y - 150; col = q < 2 ? "#c8925e" : p < 2 || q > 44 ? "#8a5a38" : p < 4 || (q > 4 && q < 7) ? "#c8925e" : "#a8724a"; }
-    P(x, y, col);
-  }
-  for (let y = 7; y < 150; y += 14) for (let x = 7; x < VW; x += 14) if (!(x >= wx - 4 && x < wx + ww + 4 && y >= wy - 4 && y < wy + wh + 4)) { P(x - 1, y - 1, "#f6b4c6"); P(x + 1, y - 1, "#f6b4c6"); P(x, y + 1, "#f6b4c6"); }
+  const HEART5 = ["0101", "1111", "1111", "0110"];
+  R(0, 0, VW, 200, (x, y, X, Y) => {
+    if (x >= wx && x < wx + ww && y >= wy && y < wy + wh) return null;
+    if (y < 6) return Y === 6 * K - 1 ? "#5a3820" : Y === 6 * K - 2 ? "#6a4228" : Y % 4 === 0 ? "#7a4e30" : "#8a5a38";
+    if (y < 150) {
+      // wallpaper: thin stripes + tiny pink hearts
+      const u = X % (14 * K), v = Y % (14 * K), hu = (X + 7 * K) % (14 * K) - 12, hv = (Y + 7 * K) % (14 * K) - 12;
+      if (hu >= 0 && hu < 4 && hv >= 0 && hv < 4 && HEART5[hv][hu] === "1") return hv === 0 ? "#ffd0dc" : "#f6a4bc";
+      if (u === 0) return "#ecd4b4"; if (u === 1) return "#fbf0dc";
+      return Y > 140 * K ? "#f2e0c4" : "#f8e8cf";
+    }
+    // wainscot: framed panels with bevels and wood grain
+    const p = X % (40 * K), q = Y - 150 * K;
+    if (q < 2) return q === 0 ? "#e0aa74" : "#c8925e";
+    if (q >= 44 * K) return "#6a4228";
+    if (p < 2 * K) return p === 0 ? "#6a4228" : "#8a5a38";
+    if (q < 4) return "#8a5a38";
+    const inPanel = p >= 4 * K && p < 38 * K && q >= 7 * K && q < 42 * K;
+    if (!inPanel) return p === 2 * K || q === 4 ? "#d8a06e" : hash(X >> 3, Y) < 0.1 ? "#b47c50" : "#c8925e";
+    if (p === 4 * K || q === 7 * K) return "#7a4e30";
+    if (p === 38 * K - 1 || q === 42 * K - 1) return "#d8a06e";
+    return (Y + Math.floor(Math.sin(X / 9) * 2)) % 7 === 0 ? "#9a6640" : "#a8724a";
+  });
   // window frame, mullions, sill + little plants
   R(wx - 4, wy - 4, ww + 8, 4, "#8a5a38"); R(wx - 4, wy + wh, ww + 8, 4, "#8a5a38"); R(wx - 4, wy, 4, wh, "#8a5a38"); R(wx + ww, wy, 4, wh, "#8a5a38");
   R(wx + ww / 2 - 1, wy, 3, wh, "#8a5a38"); R(wx, wy + 46, ww, 3, "#8a5a38");
   HL(wx - 4, wx + ww + 3, wy - 4, "#b07a4e");
+  // frame bevels: light on the top/left edges, dark on the bottom/right
+  FL(wx - 0.5, wy, wx - 0.5, wy + wh, "#5a3820"); FL(wx + ww, wy, wx + ww, wy + wh, "#b07a4e"); FL(wx, wy - 0.5, wx + ww, wy - 0.5, "#5a3820"); FL(wx, wy + wh, wx + ww, wy + wh, "#b07a4e");
+  FL(wx + ww / 2 - 1, wy, wx + ww / 2 - 1, wy + wh, "#b07a4e"); FL(wx + ww / 2 + 1.5, wy, wx + ww / 2 + 1.5, wy + wh, "#5a3820");
+  FL(wx, wy + 46, wx + ww, wy + 46, "#b07a4e"); FL(wx, wy + 48.5, wx + ww, wy + 48.5, "#5a3820");
+  // glass glints
+  for (const [gx0, gy0] of [[wx + 8, wy + 6], [wx + ww / 2 + 8, wy + 6], [wx + 8, wy + 54], [wx + ww / 2 + 8, wy + 54]]) { FL(gx0, gy0 + 10, gx0 + 10, gy0, "#ffffff", 0.45); FL(gx0 + 3, gy0 + 10, gx0 + 13, gy0, "#ffffff", 0.25); }
   R(wx - 8, wy + wh + 4, ww + 16, 4, "#c8925e"); HL(wx - 8, wx + ww + 7, wy + wh + 4, "#e0b080");
   for (let i = 0; i < 5; i++) plantPot(wx + 6 + i * 28, wy + wh + 4, 8, 6, 3);
   // curtains + rod + string lights
@@ -745,7 +880,11 @@ function cafeScene(env) {
   for (const cx0 of [wx - 16, wx + ww + 4]) for (let y = wy - 6; y < wy + wh + 14; y++) {
     const tie = y > wy + 60, w = tie ? 8 + Math.round((y - wy - 60) * 0.12) : 12;
     const x0 = cx0 < wx ? cx0 : cx0 + 12 - w;
-    for (let i = 0; i < w; i++) P(x0 + i, y, (i + (cx0 < wx ? 0 : 1)) % 4 === 0 ? "#e8708e" : (i + 1) % 4 === 0 ? "#ffc0d0" : "#ff98b4");
+    for (let i = 0; i < w * K; i++) {
+      const ph = (i + (cx0 < wx ? 0 : 2)) % 8;
+      Q(x0 * K + i, y * K, ph === 0 ? "#d8607e" : ph < 2 ? "#ec7c9a" : ph < 4 ? "#ff98b4" : ph < 6 ? "#ffb4c8" : "#ffd0dc");
+      Q(x0 * K + i, y * K + 1, ph === 0 ? "#d8607e" : ph < 2 ? "#ec7c9a" : ph < 4 ? "#ff98b4" : ph < 6 ? "#ffb4c8" : "#ffd0dc");
+    }
   }
   R(wx - 16, wy + 58, 12, 3, "#ffd36a"); R(wx + ww + 4, wy + 58, 12, 3, "#ffd36a");
   stringLights(env, wx - 4, wy - 3, wx + ww + 4, wy - 3, 6, ["#ffe08a", "#ffb0c8", "#a8e8ff"], 7);
@@ -810,12 +949,24 @@ function cafeScene(env) {
   pendantLamp(env, 220, 8); pendantLamp(env, 402, 16); pendantLamp(env, 456, 22);
   // wooden floor + rug
   RB.cz = 0.02;
-  R(0, 200, VW, 70, (x, y) => {
-    const row = Math.floor((y - 200) / 7), py = (y - 200) % 7, off = (row * 37) % 60;
-    if (py === 6 || (x + off) % 60 === 0) return "#7a4e30";
-    return py === 0 ? "#d8a06a" : hash(((x + off) / 60) | 0, row) < 0.5 ? "#c08654" : "#b47a4a";
+  R(0, 200, VW, 70, (x, y, X, Y) => {
+    const ry = Y - 200 * K, row = Math.floor(ry / (7 * K)), py = ry - row * 7 * K, off = (row * 37) % 60, px2 = (X + off * K) % (60 * K), plank = Math.floor((X + off * K) / (60 * K));
+    if (py === 7 * K - 1 || px2 === 0) return "#6a4228";
+    if (py === 7 * K - 2 || px2 === 60 * K - 1) return "#9a6440";
+    if (py === 0 || px2 === 1) return "#e0aa74";
+    const tone = hash(plank, row) < 0.5, grain = Math.sin(X * 0.06 + plank * 3 + Math.sin(X * 0.013 + row) * 3 + py * 0.9);
+    if (grain > 0.93) return tone ? "#a8703f" : "#9c6a40";
+    if (hash(plank * 7, row) < 0.25 && Math.hypot((X - ((plank * 60 - off + 20 + hash(plank, row + 3) * 20) * K)) * 0.6, py - 7) < 2.2) return "#7a4e30";
+    return tone ? "#c08654" : "#b47a4a";
   });
-  ell(232, 240, 76, 14, (x, y) => { const d = ((x - 232) / 76) ** 2 + ((y - 240) / 14) ** 2; return d > 0.8 ? "#ff98b4" : d > 0.7 ? "#fff0f4" : (x + y) % 8 === 0 ? "#ffd8e2" : "#ffc2d2"; });
+  ell(232, 240, 76, 14, (x, y, X, Y) => {
+    const u = ((X + 0.5) / K - 232.5) / 76.5, v = ((Y + 0.5) / K - 240.5) / 14.5, d = u * u + v * v;
+    if (d > 0.86) return "#f088a8"; if (d > 0.8) return "#ff98b4"; if (d > 0.74) return "#fff0f4";
+    if (d > 0.7) return "#ff98b4";
+    const a = Math.abs((X % 16) - 8) + Math.abs(((Y * 2) % 16) - 8);
+    return a === 6 ? "#ffe0e8" : a < 2 ? "#ff9ab4" : "#ffc2d2";
+  });
+
   // daylight falling through the window onto the floor
   const sun = { dawn: 0.6, day: 1, dusk: 0.45, night: 0 }[env.tod];
   if (sun > 0) for (let y = 204; y < 252; y++) { const s = (y - 204) * 0.7; for (let x = Math.round(wx - 6 + s); x < wx + ww + 6 + s; x++) PA(x, y, "#fff4c8", 0.16 * sun * (1 - (y - 204) / 60)); }
@@ -838,23 +989,32 @@ const SCENES = {
       RB.layer = 2;
       thaiTemple(env, 70, 186); chedi(env, 150, 186);
       shophouse(env, 168, 58, 98, { wall: "#f6c8a8", shade: "#d8a688", trim: "#e88a6a", sign: "#ffe46a", ink: "#c0342e", glow: "#ffd86a", awning: "#2ab07a", tank: true });
-      shophouse(env, 228, 58, 90, { wall: "#bfe4dc", shade: "#98c4bc", trim: "#5aa89a", sign: "#ff6a9a", ink: "#ffffff", glow: "#ff6aa8", awning: "#ff5a5a" });
+      shophouse(env, 228, 58, 90, { wall: "#bfe4dc", shade: "#98c4bc", trim: "#5aa89a", sign: "#ff6a9a", ink: "#ffffff", glow: "#ff6aa8", awning: "#ff5a5a", laundry: true });
       RB.cz = 0.12;
-      R(0, 186, VW, 26, (x, y) => (y === 186 ? "#6a6878" : y === 198 && x % 16 < 8 ? "#f4f0e8" : hash(x, y) < 0.04 ? "#5a586a" : y < 192 ? "#4a4858" : "#504e60"));
+      R(0, 186, VW, 26, (x, y, X, Y) => {
+        if (Y === 186 * K) return "#8a8898"; if (Y === 186 * K + 1) return "#5a5868";
+        if (y === 198 && x % 16 < 8) return Y === 198 * K ? "#fffaf0" : "#e4dfd6";
+        if (Y === 208 * K + 1 && x % 6 < 4) return "#d8d0b0";
+        const n = hash(X, Y);
+        return n < 0.035 ? "#5c5a6e" : n > 0.975 ? "#3c3a48" : y < 192 ? "#4a4858" : y > 205 ? "#46444f" : "#504e60";
+      });
+      for (const [ox, oy] of [[86, 203], [262, 194], [410, 205]]) ell(ox, oy, 5, 1, "#44424e");
       // layer 3: sidewalk + street furniture (in front of the cars)
       RB.layer = 3; RB.cz = 0.03;
-      R(0, 210, VW, 60, (x, y) => {
-        if (y < 212) return y === 210 ? "#f2ece4" : "#a89c96";
-        if (y >= 216 && y < 220) return x % 4 === 1 && y % 2 === 0 ? "#d8a830" : "#f2c84a";
-        const row = Math.floor((y - 212) / 8), tx = Math.floor(x / 12), py = (y - 212) % 8;
-        if (py === 7 || x % 12 === 0) return "#a8948c";
-        const red = (tx + row) % 2 === 0, sh = y < 224 && hash(x, y) < (224 - y) / 14;
-        if (py === 0 || x % 12 === 1) return red ? "#e8a490" : "#f2e8dc";
-        return sh ? (red ? "#b8705e" : "#c8bcb0") : hash(x, y) < 0.05 ? (red ? "#c4806c" : "#d8ccc0") : red ? "#d8907a" : "#e6dccf";
+      R(0, 210, VW, 60, (x, y, X, Y) => {
+        if (y < 212) return Y === 210 * K ? "#ffffff" : Y === 210 * K + 1 ? "#ece4da" : Y === 212 * K - 1 ? "#7e7270" : "#aa9e98";
+        if (y >= 216 && y < 220) { const ty = Y - 216 * K; return ty === 0 ? "#ffe680" : ty === 4 * K - 1 ? "#c89a28" : X % 4 === 1 && ty % 4 === 2 ? "#ffe890" : X % 4 === 2 && ty % 4 === 3 ? "#d0a030" : "#f2c84a"; }
+        const ry = Y - 212 * K, row = Math.floor(ry / (8 * K)), py = ry - row * 8 * K, tx = Math.floor(X / (12 * K)), pxx = X - tx * 12 * K;
+        if (py === 8 * K - 1 || pxx === 0) return "#9a8882";
+        const red = (tx + row) % 2 === 0;
+        if (py === 0 || pxx === 1) return red ? "#f0b4a2" : "#fbf4ea";
+        if (py === 8 * K - 2 || pxx === 12 * K - 1) return red ? "#c27c68" : "#d6cabe";
+        const sh = Y < 224 * K && hash(X, Y) < (224 * K - Y) / (14 * K), n = hash(X, Y >> 1);
+        return sh ? (red ? "#b8705e" : "#c8bcb0") : n < 0.06 ? (red ? "#c8846e" : "#dcd0c4") : n > 0.97 ? (red ? "#e8a48c" : "#f6eee4") : red ? "#d8907a" : "#e6dccf";
       });
       for (const [mx, my] of [[120, 246], [352, 238]]) { ell(mx, my, 7, 3, "#8a7a74"); ell(mx, my, 5, 2, "#a8968e"); HL(mx - 3, mx + 3, my, "#8a7a74"); }
       for (const [fx, fy] of [[44, 232], [190, 254], [276, 228], [430, 250], [96, 262], [318, 262]]) { P(fx, fy, "#fff4f0"); P(fx + 1, fy, "#ffe08a"); P(fx, fy - 1, "#fff4f0"); P(fx + 1, fy + 1, "#fff4f0"); }
-      cables([[0, 128], [150, 124], [300, 120], [480, 126]], [7, 9, 5], "#2a2632");
+      cables([[0, 128], [150, 124], [300, 120], [480, 126]], [7, 9, 5], "#2a2632", [[38, 0], [44, 0], [196, 1], [366, 0], [371, 0], [377, 0]]);
       spiritHouse(env, 22, 213); streetLamp(env, 62, 213, 1); streetPole(150, 118); streetPole(300, 114);
       plantPot(104, 213, 8, 7, 4); plantPot(214, 213, 8, 7, 4);
       foodCart(env, 380, 213); streetLamp(env, 458, 213, -1);
@@ -896,25 +1056,36 @@ const SCENES = {
       const sea = vgrad(160, 206, ["#6ac8ec", "#3aa8d8", "#2a94c8", "#2ab0c0", "#6ad8cc"], 5);
       for (let y = 160; y < 206; y++) { RB.cz = 0.62 - ((y - 160) / 46) * 0.5; for (let x = 0; x < VW; x++) P(x, y, sea); }
       RB.cz = 0.4;
-      for (let k = 0; k < 140; k++) { const y = 161 + Math.floor(Math.pow(hash(k, 1), 1.4) * 44), x = hash(k, 2) * VW, len = 2 + (y - 160) * 0.18; HL(x, x + len, y, "#c8f0ff"); }
+      for (let k = 0; k < 320; k++) { const y = 160.5 + Math.floor(Math.pow(hash(k, 1), 1.4) * 90) / 2, x = hash(k, 2) * VW, len = 1.5 + (y - 160) * 0.22; FL(x, y, x + len, y, hash(k, 4) < 0.5 ? "#c8f0ff" : "#e8fbff"); if (len > 5) FL(x + 1, y + 0.5, x + len - 1, y + 0.5, "#1a7aa8", 0.35); }
       const bx = { sunrise: 236, sunset: 236, sun: 400, moon: 396 }[T.body], bc = T.body === "moon" ? "#dfe6ff" : T.body === "sunset" ? "#ffc080" : "#fff2c0";
       RB.cz = -1;
-      for (let y = 161; y < 206; y += 2) { const w = 4 + (y - 160) * 0.45 + hash(y, 7) * 6; if (hash(y, 3) > 0.25) HL(bx - w / 2 + (hash(y, 5) - 0.5) * 6, bx + w / 2, y, bc); }
+      for (let y = 161; y < 206; y += 1) { const w = 4 + (y - 160) * 0.45 + hash(y, 7) * 6; if (hash(y, 3) > 0.3) { const x0 = bx - w / 2 + (hash(y, 5) - 0.5) * 6; FL(x0, y, bx + w / 2, y, bc); if (hash(y, 9) > 0.5) FL(x0 + 2, y + 0.5, bx + w / 2 - 3, y + 0.5, bc, 0.5); } }
       RB.cz = 0.8; karst(env, 78, 166, 46, 42, 3); karst(env, 152, 164, 20, 24, 4);
       RB.cz = 0.58; karst(env, 384, 168, 78, 100, 5); karst(env, 448, 166, 44, 64, 6);
       RB.cz = 0.03;
       const sand = vgrad(206, 270, ["#d8bc8a", "#f0d8a8", "#f8e6c0", "#fcf0d8"], 4);
-      R(0, 206, VW, 64, (x, y) => {
-        const h = hash(x, y);
-        if (y < 209 + hash(x >> 2, 1) * 3) return "#c8ac7c";
-        const rip = Math.sin(x * 0.07 + y * 0.95 + Math.sin(x * 0.031) * 2.4);
-        if (rip > 0.94 && hash(x >> 3, y) > 0.35) return "#e6cc98";
-        return h < 0.05 ? "#dcc496" : h > 0.97 ? "#ffffff" : sand(x, y);
+      R(0, 206, VW, 64, (x, y, X, Y) => {
+        const h = hash(X, Y), fy = Y / K, fx = X / K;
+        if (fy < 208.5 + hash(X >> 3, 1) * 3) return hash(X, Y >> 1) < 0.2 ? "#b89c6c" : "#c8ac7c";
+        const rip = Math.sin(fx * 0.07 + fy * 0.95 + Math.sin(fx * 0.031) * 2.4);
+        if (rip > 0.95 && hash(X >> 4, Y) > 0.35) return "#e4c894";
+        if (rip > 0.9 && rip <= 0.95 && hash(X >> 4, Y) > 0.35) return "#fff4dc";
+        return h < 0.05 ? "#d8c092" : h < 0.07 ? "#c8b084" : h > 0.975 ? "#ffffff" : sand(x, y, X, Y);
       });
-      for (const [x, y, c] of [[150, 240, "#ffd0e0"], [318, 256, "#fff4e8"], [70, 258, "#ffc0a0"], [412, 236, "#ffd0e0"], [196, 230, "#ffffff"]]) { P(x, y, c); P(x + 1, y, c); P(x, y - 1, c); }
-      { const x = 356, y = 246; for (const [dx, dy] of [[0, 0], [-1, 1], [1, 1], [0, 2], [-2, 1], [2, 1], [0, -1]]) P(x + dx, y + dy, "#ff8a5a"); }
-      R(330, 236, 28, 10, (x, y) => (y === 236 || y === 245 ? "#ffffff" : Math.floor((x - 330) / 4) % 2 ? "#ffd34a" : "#ff6a8a"));
-      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) if (x * x + y * y <= 10) P(172 + x, 238 + y, x * x + y * y < 2 ? "#ffffff" : Math.atan2(y, x) > 1 || Math.atan2(y, x) < -2.2 ? "#ff5a5a" : Math.atan2(y, x) > -0.6 ? "#4aa8ff" : "#ffd34a");
+      // shells (little fans with ridges) and a starfish
+      for (const [x, y, c] of [[150, 240, "#ffd0e0"], [318, 256, "#fff4e8"], [70, 258, "#ffc0a0"], [412, 236, "#ffd0e0"], [196, 230, "#ffffff"]]) {
+        fill(x - 2, y - 2, x + 3, y + 1.5, (u, v) => { const du = u - x - 0.5, dv = v - y - 0.5; return du * du + dv * dv * 1.6 <= 4 && dv < 0.6; }, (gx, gy, X) => (X % 2 ? darken(c, 0.12) : c));
+        FR(x - 0.5, y + 0.5, 2, 0.5, darken(c, 0.25)); FL(x - 1.5, y + 1.5, x + 2.5, y + 1.5, "#c8a878", 0.5);
+      }
+      { const x = 356.5, y = 247; for (let k = 0; k < 5; k++) { const a = -Math.PI / 2 + (k * Math.PI * 2) / 5; for (let r = 0; r <= 3.2; r += 0.5) { const w = (3.4 - r) * 0.28; for (let q = -w; q <= w; q += 0.5) F(x + Math.cos(a) * r - Math.sin(a) * q, y + Math.sin(a) * r + Math.cos(a) * q, r > 2.6 ? "#ff6a3a" : "#ff8a5a"); } } F(x, y, "#ffd0a0"); F(x + 0.5, y - 1, "#ffc090"); F(x - 1, y + 0.5, "#ffc090"); }
+      R(330, 236, 28, 10, (x, y, X, Y) => (Y === 236 * K ? "#ffffff" : Y >= 245 * K ? "#f0e0d0" : X === 330 * K || X === 358 * K - 1 ? "#e8d0b8" : Math.floor((x - 330) / 4) % 2 ? (Y % 6 === 0 ? "#f0c03a" : "#ffd34a") : Y % 6 === 0 ? "#f05a7a" : "#ff6a8a"));
+      FR(331, 246, 26, 0.5, "#c8a878");
+      fill(168, 234, 177, 243, (x, y) => (x - 172.5) ** 2 + (y - 238.5) ** 2 <= 12.5, (gx, gy, X, Y) => {
+        const u = (X + 0.5) / K - 172.5, v = (Y + 0.5) / K - 238.5, a = Math.atan2(v, u), r2 = u * u + v * v;
+        if (r2 < 0.8) return "#ffffff";
+        const c = a > 1 || a < -2.2 ? "#ff5a5a" : a > -0.6 ? "#4aa8ff" : "#ffd34a";
+        return -u * 0.6 - v * 0.8 > 1.6 ? lighten(c, 0.45) : u * 0.6 + v * 0.8 > 1.8 ? darken(c, 0.25) : c;
+      });
       for (let k = 0; k < 9; k++) { const fx = 64 + k * 15, fy = 264 - k * 4.5 + (k % 2) * 3; P(fx, fy, "#d8bc8a"); P(fx + 1, fy, "#d8bc8a"); P(fx, fy + 1, "#e0c698"); }
       rock(196, 216, 9, 5, false); rock(206, 216, 5, 3, false);
       // layer 2: things the boats pass behind
@@ -968,12 +1139,12 @@ function finishRaster(g, lights, lk) {
   }
   if (lk <= 0) return;
   for (const L of lights) {
-    const c = rgb(L.col), a0 = (L.a || 0.4) * lk, r = L.r, sy = L.sy || 1;
-    for (let y = Math.max(0, Math.floor(L.y - r / sy)); y < Math.min(RB.h, Math.ceil(L.y + r / sy)); y++)
-      for (let x = Math.max(0, Math.floor(L.x - r)); x < Math.min(RB.w, Math.ceil(L.x + r)); x++) {
-        const dd = Math.hypot(x - L.x, (y - L.y) * sy) / r;
+    const c = rgb(L.col), a0 = (L.a || 0.4) * lk, r = L.r * K, sy = L.sy || 1, lx = (L.x + 0.5) * K, ly = (L.y + 0.5) * K;
+    for (let y = Math.max(0, Math.floor(ly - r / sy)); y < Math.min(RB.h, Math.ceil(ly + r / sy)); y++)
+      for (let x = Math.max(0, Math.floor(lx - r)); x < Math.min(RB.w, Math.ceil(lx + r)); x++) {
+        const dd = Math.hypot(x - lx, (y - ly) * sy) / r;
         if (dd >= 1) continue;
-        const kk = Math.floor((1 - dd) * (1 - dd) * 5 + bay(x, y)) / 5;
+        const kk = Math.floor((1 - dd) * (1 - dd) * 7 + bay(x, y)) / 7;
         if (kk <= 0) continue;
         const k = (y * RB.w + x) << 2, a = kk * a0;
         d[k] += c[0] * a; d[k + 1] += c[1] * a; d[k + 2] += c[2] * a;
@@ -983,7 +1154,7 @@ function finishRaster(g, lights, lk) {
 
 function buildBackground(sceneId, tod) {
   const T = TIMES[tod];
-  RB = newRaster(VW, VH);
+  RB = newRaster(VW * K, VH * K);
   const env = { T, tod, lk: T.lights, lights: [], steam: [], blinkers: [], cloudSprites: [] };
   SCENES[sceneId].draw(env);
   const g = env.grade || T;
@@ -991,20 +1162,20 @@ function buildBackground(sceneId, tod) {
   // split the scene into its layers
   const fronts = [];
   for (let L = 1; L <= 3; L++) {
-    const fd = new ImageData(VW, VH), o = fd.data;
+    const fd = new ImageData(RB.w, RB.h), o = fd.data;
     let any = false;
-    for (let i = 0; i < VW * VH; i++) if (RB.m[i] === L) { const k = i << 2; o[k] = RB.d[k]; o[k + 1] = RB.d[k + 1]; o[k + 2] = RB.d[k + 2]; o[k + 3] = RB.d[k + 3]; any = true; }
-    if (any || L === 1) { const cv = makeCanvas(VW, VH); cv.getContext("2d").putImageData(fd, 0, 0); fronts[L] = cv; }
+    for (let i = 0; i < RB.w * RB.h; i++) if (RB.m[i] === L) { const k = i << 2; o[k] = RB.d[k]; o[k + 1] = RB.d[k + 1]; o[k + 2] = RB.d[k + 2]; o[k + 3] = RB.d[k + 3]; any = true; }
+    if (any || L === 1) { const cv = makeCanvas(RB.w, RB.h); cv.getContext("2d").putImageData(fd, 0, 0); fronts[L] = cv; }
   }
-  const sky = makeCanvas(VW, VH);
-  sky.getContext("2d").putImageData(new ImageData(env.skyData, VW, VH), 0, 0);
+  const sky = makeCanvas(RB.w, RB.h);
+  sky.getContext("2d").putImageData(new ImageData(env.skyData, RB.w, RB.h), 0, 0);
   const r = rng(sceneId.length * 99 + tod.length);
   const bg = {
     sky, front: fronts[1], fronts, g, tod, scene: sceneId, lk: env.lk,
     steam: env.steam, blinkers: env.blinkers, boats: env.boats, seaX: env.seaX, screen: env.screen, sideScreens: env.sideScreens,
     pars: env.pars, motes: env.motes, clock: env.clock, billboard: env.billboard, lanterns: env.lanterns, confetti: env.confetti,
     birds: env.birds && T.birds ? (env.seagulls ? "#f4f4f8" : T.birds) : null,
-    clouds: env.cloudSprites.map(([x, y, w, seed, sp]) => ({ img: cloudSprite(w, seed + 40, T.cloud), x, y, sp })),
+    clouds: env.cloudSprites.map(([x, y, w, seed, sp]) => { const img = cloudSprite(w, seed + 40, T.cloud); return { img, w: img.width / K, h: img.height / K, x, y, sp }; }),
     twinkles: Array.from({ length: 36 }, () => [Math.floor(r() * VW), Math.floor(r() * 140), r() * 6.28]),
     cols: {},
   };
@@ -1022,15 +1193,16 @@ const MASCOT_COLS = ["#ff9a3a", "#ffd23a", "#ff7aa8", "#4fe0c8"];
 // a mascot's head (from its sprite) at any integer scale
 function drawHead(c, i, x, y, k, t) {
   const ch = CHARACTERS[i % CHARACTERS.length], s = getSprite(ch, { happy: Math.floor(t / 900) % 3 === 0 });
-  c.drawImage(s, OX - 3, OY - 2, 26, 24, Math.round(x), Math.round(y), 26 * k, 24 * k);
+  const [ix, iy, is] = ch.icon;
+  c.drawImage(s, ix, iy, is, is, Math.round(x), Math.round(y), 26 * k, 26 * k);
 }
 function drawSceneFx(c, sceneId, tod, t, bg, layer) {
   const T = TIMES[tod];
   if (layer === "back") {
     bg.clouds.forEach((cl) => {
-      const span = VW + cl.img.width;
+      const span = VW + cl.w;
       let x = (cl.x + t * cl.sp) % span; if (x < 0) x += span;
-      c.drawImage(cl.img, Math.round(x - cl.img.width), cl.y);
+      c.drawImage(cl.img, Math.round((x - cl.w) * K) / K, cl.y, cl.w, cl.h);
     });
     const tw = T.stars;
     if (tw > 0) bg.twinkles.forEach(([x, y, ph], i) => {
@@ -1075,7 +1247,7 @@ function drawSceneFx(c, sceneId, tod, t, bg, layer) {
       // BTS skytrain
       const tx = ((t % 26000) * 0.09) - 130;
       if (tx < VW) bg.train.forEach((img, k) => c.drawImage(img, Math.round(tx + k * 42), 103));
-      c.drawImage(bg.fronts[2], 0, 0);
+      c.drawImage(bg.fronts[2], 0, 0, VW, VH);
       // traffic: far lane to the left, near lane to the right
       [[198, -0.03, [0, 3, 1]], [209, 0.042, [2, 4, 5]]].forEach(([ly, sp, list], li) => list.forEach((vi, k) => {
         const v = bg.vehicles[vi], img = sp > 0 ? v.r : v.l, span = VW + 240;
@@ -1084,7 +1256,7 @@ function drawSceneFx(c, sceneId, tod, t, bg, layer) {
         c.drawImage(img, Math.round(x), ly - img.height + 1);
         if (bg.lk > 0.4) { const hx = sp > 0 ? x + img.width : x - 12; px(c, hx, ly - 5, 12, 2, "#fff2c0", 0.22); px(c, sp > 0 ? x - 1 : x + img.width, ly - 4, 1, 1, "#ff3a3a", 0.9); }
       }));
-      c.drawImage(bg.fronts[3], 0, 0);
+      c.drawImage(bg.fronts[3], 0, 0, VW, VH);
     }
     if (sceneId === "beach") {
       const bc = T.body === "moon" ? "#ffffff" : "#fff6d0", gl = bg.col("#e6f6ff");
@@ -1100,7 +1272,7 @@ function drawSceneFx(c, sceneId, tod, t, bg, layer) {
       const fy = 206 + Math.sin(t / 1100) * 1.6;
       for (let x = 0; x < VW; x++) if (hash(x >> 2, Math.floor(t / 500) + (x >> 4)) > 0.2) px(c, x, fy + ((x * 7) % 5 === 0 ? 1 : 0), 1, 1, wh, 0.85);
       for (let x = 0; x < VW; x += 3) px(c, x, fy + 3 + Math.sin(x / 13 + t / 700), 2, 1, wh, 0.35);
-      c.drawImage(bg.fronts[2], 0, 0);
+      c.drawImage(bg.fronts[2], 0, 0, VW, VH);
       // a little crab scuttling along now and then
       const cx = ((t * 0.018) % 1500) - 60;
       if (cx < VW + 10) {
@@ -1124,7 +1296,7 @@ function drawSceneFx(c, sceneId, tod, t, bg, layer) {
         px(c, x, y, w, h, "#1a1430"); px(c, x, y, w, h, MASCOT_COLS[m], 0.45); px(c, x, y + h - 10, w, 10, "#ffffff", 0.12);
         for (let q = 0; q < 6; q++) { const s2 = Math.sin(t / 200 + q * 2 + j); if (s2 > 0.3) px(c, x + 4 + hash(q, j + 3) * (w - 8), y + 4 + hash(q, j + 5) * (h - 8), 1, 1, "#ffffff", s2); }
         const spr = getSprite(ch, { pose: ["stand", "L", "stand", "R"][Math.floor(t / 180) % 4], dy: Math.floor(t / 180) % 2, happy: true });
-        c.drawImage(spr, x + Math.round((w - SPR_W) / 2), y + h - SPR_H + 2);
+        c.drawImage(spr, x + Math.round((w - SPR_W) / 2), y + h - SPR_H + 2, SPR_W, SPR_H);
         for (let yy = y; yy < y + h; yy += 2) px(c, x, yy, w, 1, "#000000", 0.12);
       });
       // fans' lightsticks in the stands

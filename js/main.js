@@ -21,7 +21,7 @@ function resize() {
   canvas.style.width = innerWidth + "px"; canvas.style.height = innerHeight + "px";
   S = Math.max(canvas.width / VW, canvas.height / VH);
   offX = (canvas.width - VW * S) / 2; offY = (canvas.height - VH * S) / 2;
-  visL = Math.max(0, -offX / S) + 8; visR = Math.min(VW, (canvas.width - offX) / S) - 8;
+  visL = Math.max(0, -offX / S) + 16; visR = Math.min(VW, (canvas.width - offX) / S) - 16;
 }
 addEventListener("resize", resize); resize();
 
@@ -65,7 +65,7 @@ function spawn(p) { state.particles.push(Object.assign({ life: 1000, age: 0, vx:
 
 function doSpecial(a) {
   if (!a) return;
-  const fx = a.ch.fx, dir = a.facing, x = a.x + dir * 6, y = a.y - 22 - a.alt, R = Math.random;
+  const fx = a.ch.fx, dir = a.facing, x = a.x + dir * 6, y = a.y - 30 - a.alt, R = Math.random;
   say(a, a.ch.quote, 2200);
   if (fx === "notes") { // a little dance with music notes
     a.spin = 900;
@@ -89,10 +89,10 @@ function say(a, text, life = 2400) {
   state.bubbles.push({ a, text, age: 0, life });
 }
 const LINES = {
-  muvmuv: ["Muv muv~!", "Let's dance!", "I brought snacks!", "Hug me~", "So fluffy, right?", "Sawasdee!"],
-  lunar: ["Quack quack!", "Have you seen my flower?", "Panda or duck? Both!", "Waddle waddle~", "Moon time!", "Sawasdee!"],
-  any: ["Boo! Did I scare you?", "Flutter flutter~", "I'm a friendly ghost!", "Let's fly together!", "Hehe~", "Sawasdee!"],
-  jewel: ["Shine bright!", "Sparkle sparkle~", "I'm a gem kitty!", "Meow~!", "You shine too!", "Sawasdee!"],
+  muvmuv: ["Muv muv~!", "Let's dance!", "Want some pink milk?", "Hug me~", "So fluffy, right?", "Woof! I mean... meow!", "Sawasdee!"],
+  lunar: ["Quack quack!", "Forget me not~", "Panda or duck? Both!", "Waddle waddle~", "Fresh out of my egg!", "Sawasdee!"],
+  any: ["Peekaboo!", "Flutter flutter~", "Hop hop, bunny time!", "Let's fly together!", "Hehe~", "Sawasdee!"],
+  jewel: ["Shine bright~!", "Sparkle sparkle~", "Foxy and fabulous!", "Like my ribbon?", "You shine too!", "Sawasdee!"],
 };
 function chatter(a) {
   const lines = LINES[a.ch.id];
@@ -114,27 +114,27 @@ const EVENTS = [
       face(a, j);
       say(a, "Jewel, you're so sparkly!", 2400);
       setTimeout(() => say(j, "And you can fly! Shine bright~", 2600), 1100);
-      setTimeout(() => tossHearts((a.x + j.x) / 2, a.y - 34), 1900);
+      setTimeout(() => tossHearts((a.x + j.x) / 2, a.y - 46), 1900);
   } },
   { a: "muvmuv", b: "any", run(m, a) {
       face(m, a);
-      say(a, "BOO!", 1600);
+      say(a, "PEEKABOO!", 1600);
       setTimeout(() => { say(m, "Eek!! ...oh, it's you, Any~", 2600); m.jump = 1; }, 700);
       const l = byId("lunar");
-      if (l && l !== state.selected) setTimeout(() => { l.target = [Math.max(visL, Math.min(wanderR(), (m.x + a.x) / 2 + 16)), Math.min(walkBounds()[1], m.y + 4)]; say(l, "Wait for me! Quack!", 2200); }, 1800);
-      setTimeout(() => { [m, a, l].forEach((x) => { if (x) { say(x, "SAMTUABAHT!", 2200); x.jump = 1; } }); tossHearts((m.x + a.x) / 2, m.y - 40); }, 4200);
+      if (l && l !== state.selected) setTimeout(() => { l.target = [Math.max(visL, Math.min(wanderR(), (m.x + a.x) / 2 + 26)), Math.min(walkBounds()[1], m.y + 4)]; say(l, "Wait for me! Quack!", 2200); }, 1800);
+      setTimeout(() => { [m, a, l].forEach((x) => { if (x) { say(x, "SAMTUABAHT!", 2200); x.jump = 1; } }); tossHearts((m.x + a.x) / 2, m.y - 50); }, 4200);
   } },
   { a: "lunar", b: "jewel", run(l, j) {
       face(l, j);
-      say(j, "Is that a flower or a gem?", 2600);
-      setTimeout(() => say(l, "It's my flower! Quack~", 2400), 1200);
+      say(j, "Your flower matches my ribbon!", 2600);
+      setTimeout(() => say(l, "Forget-me-not! Quack~", 2400), 1200);
       setTimeout(() => doSpecial(j), 2400);
   } },
   { a: "jewel", b: "muvmuv", run(j, m) {
       face(j, m);
-      say(m, "Want a snack, Jewel?", 2400);
-      setTimeout(() => { say(j, "Yes please! Meow~", 2200); j.happyUntil = performance.now() + 1500; }, 1100);
-      setTimeout(() => tossHearts((j.x + m.x) / 2, j.y - 34), 1800);
+      say(m, "Pink milk, Jewel?", 2400);
+      setTimeout(() => { say(j, "Yes please, darling~", 2200); j.happyUntil = performance.now() + 1500; }, 1100);
+      setTimeout(() => tossHearts((j.x + m.x) / 2, j.y - 46), 1800);
   } },
 ];
 function face(a, b) { a.facing = b.x > a.x ? 1 : -1; b.facing = -a.facing; a.target = null; b.target = null; a.wait = b.wait = 4500; }
@@ -147,13 +147,13 @@ function checkEvents(t) {
     const ev = EVENTS[Math.floor(Math.random() * EVENTS.length)];
     const A = byId(ev.a), B = byId(ev.b);
     if (A && B && A !== state.selected && B !== state.selected && (eventCooldown[ev.a + ev.b] || 0) < t)
-      B.target = [Math.max(visL, Math.min(wanderR(), A.x + (B.x > A.x ? 14 : -14))), A.y];
+      B.target = [Math.max(visL, Math.min(wanderR(), A.x + (B.x > A.x ? 26 : -26))), A.y];
   }
   if (t < nextEventAt) return;
   for (const ev of EVENTS) {
     const A = byId(ev.a), B = byId(ev.b);
     if (!A || !B || (eventCooldown[ev.a + ev.b] || 0) > t) continue;
-    if (Math.abs(A.x - B.x) < 22 && Math.abs(A.y - B.y) < 14 && Math.abs(A.alt - B.alt) < 40) {
+    if (Math.abs(A.x - B.x) < 32 && Math.abs(A.y - B.y) < 14 && Math.abs(A.alt - B.alt) < 40) {
       eventCooldown[ev.a + ev.b] = t + 45000;
       nextEventAt = t + 8000;
       ev.run(A, B);
@@ -238,7 +238,7 @@ function actorDrawPos(a, t) {
   return { x: Math.round(a.x - SPR_W / 2), y: Math.round(a.y - FOOT + 1 - a.alt - bob - hop) };
 }
 // top of the head in internal coords (for arrows, bubbles, hit tests)
-const headTop = (a, p) => p.y + OY - 1 + (a.ch.headY || 0);
+const headTop = (a, p) => p.y + a.ch.top;
 
 // colour of the mascots for the current light (a bit brighter than the scene)
 function charAmb() {
@@ -322,9 +322,9 @@ function render(t) {
   ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = "#0b0720"; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(S, 0, 0, S, offX, offY);
-  ctx.drawImage(bg.sky, 0, 0);
+  ctx.drawImage(bg.sky, 0, 0, VW, VH);
   drawSceneFx(ctx, state.scene, state.tod, t, bg, "back");
-  ctx.drawImage(bg.front, 0, 0);
+  ctx.drawImage(bg.front, 0, 0, VW, VH);
   drawSceneFx(ctx, state.scene, state.tod, t, bg, "mid");
   // signs sit in the world, so mascots walk in front of them
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -335,14 +335,14 @@ function render(t) {
   const sorted = [...actors].sort((a, b) => a.y - b.y);
   sorted.forEach((a) => {
     // soft oval shadow, shrinking while in the air
-    const k = Math.max(0.35, 1 - a.alt / 140), sw = Math.round(15 * k);
+    const k = Math.max(0.35, 1 - a.alt / 140), sw = Math.round(24 * k);
     ctx.globalAlpha = 0.26 * k;
     rect(ctx, a.x - sw / 2 + 2, a.y - 1, sw - 4, 1, "#140a24"); rect(ctx, a.x - sw / 2, a.y, sw, 1, "#140a24"); rect(ctx, a.x - sw / 2 + 2, a.y + 1, sw - 4, 1, "#140a24");
     ctx.globalAlpha = 1;
     const spr = spriteFor(a, t, amb);
     const p = actorDrawPos(a, t);
-    if (a.facing < 0) { ctx.save(); ctx.translate(p.x + SPR_W, p.y); ctx.scale(-1, 1); ctx.drawImage(spr, 0, 0); ctx.restore(); }
-    else ctx.drawImage(spr, p.x, p.y);
+    if (a.facing < 0) { ctx.save(); ctx.translate(p.x + SPR_W, p.y); ctx.scale(-1, 1); ctx.drawImage(spr, 0, 0, SPR_W, SPR_H); ctx.restore(); }
+    else ctx.drawImage(spr, p.x, p.y, SPR_W, SPR_H);
     if (a === state.selected) {
       const ay = Math.round(headTop(a, p) - 8 + Math.sin(t / 180) * 1.5), c = a.ch.color;
       rect(ctx, a.x - 3, ay - 1, 7, 1, "#1a0f2e"); rect(ctx, a.x - 3, ay, 7, 1, c); rect(ctx, a.x - 2, ay + 1, 5, 1, c); rect(ctx, a.x - 1, ay + 2, 3, 1, c); rect(ctx, a.x, ay + 3, 1, 1, c);
@@ -370,13 +370,13 @@ function hitActor(wx, wy) {
   const t = performance.now();
   return [...actors].sort((a, b) => b.y - a.y).find((a) => {
     const p = actorDrawPos(a, t);
-    return wx >= p.x + OX && wx <= p.x + OX + 20 && wy >= headTop(a, p) && wy <= p.y + FOOT;
+    return Math.abs(wx - a.x) <= a.ch.hw && wy >= headTop(a, p) && wy <= p.y + FOOT;
   });
 }
 canvas.addEventListener("pointerdown", (e) => {
   const [wx, wy] = toWorld(e);
   const hit = hitActor(wx, wy);
-  if (hit) { selectActor(hit); tossHearts(hit.x, hit.y - 40 - hit.alt); chatter(hit); hit.happyUntil = performance.now() + 1200; return; }
+  if (hit) { selectActor(hit); tossHearts(hit.x, hit.y - 50 - hit.alt); chatter(hit); hit.happyUntil = performance.now() + 1200; return; }
   tossHearts(wx, wy);
   const sel = state.selected, [yTop, yBot] = walkBounds();
   if (sel && wy > yTop - 30) sel.target = [Math.max(visL, Math.min(visR, wx)), Math.max(yTop, Math.min(yBot, wy))];
